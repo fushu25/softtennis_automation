@@ -1,0 +1,37 @@
+# ドキュメント入口
+
+`docs` は目的別に分けています。最初に読む資料だけ確認したい場合は、上から順に見てください。
+
+## 引き継ぎ
+- [抽選ツール_引き継ぎ教科書.pdf](handoff/assets/抽選ツール_引き継ぎ教科書.pdf)
+  配布当時の運用説明をまとめたPDF。最新のコード配置・停止仕様は下記Markdown資料を参照。
+- [HANDOFF.md](handoff/HANDOFF.md)
+  保守担当者向けの全体引き継ぎメモ。
+- [handoff/assets/](handoff/assets/)
+  業務資料、参考テンプレ、過去説明資料。
+
+## 運用
+- [TROUBLESHOOTING.md](operations/TROUBLESHOOTING.md)
+  エラー時の確認手順。
+- [SHEETS_FORMAT.md](operations/SHEETS_FORMAT.md)
+  Google Sheetsの列定義、入力範囲、出力範囲。
+
+## 開発・保守
+- [共通処理の地図](../app/core/README.md)
+  「何を変えたいか」からファイルを選ぶ入口。実行の流れと検証手順も記載。
+- [リファクタリング記録](development/REFACTORING.md)
+  今回の変更範囲、維持した業務ルール、検証内容と未検証の範囲。
+- [BUILD.md](development/BUILD.md)
+  配布版アプリのビルド手順。
+- [PROJECT_STRUCTURE.md](development/PROJECT_STRUCTURE.md)
+  Codesフォルダ全体の構成ルール。
+- [MODULE_STRUCTURE.md](development/MODULE_STRUCTURE.md)
+  ソースコードのモジュール構成図。
+- [TOOL_COMMON_MAP.md](development/TOOL_COMMON_MAP.md)
+  `launcher_core`、`tools`、`core` の責務境界。
+- [README_FILES.md](development/README_FILES.md)
+  ファイル別の役割一覧。
+
+## 生成スクリプト
+- [build_handoff_pdf.py](handoff/build_handoff_pdf.py)
+  引き継ぎ教科書PDFの再生成スクリプト。

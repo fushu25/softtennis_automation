@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<body>
+<!-- 提供HTMLの完了部分のみを保存。個人情報・外部スクリプトは含めない。 -->
+<form name="form1" onsubmit="return false;">
+  <main id="plwdc1000">
+    <div id="contents">
+      <article id="fin-lottery">
+        <h2 class="bottom-edge session-title">抽選申込み完了</h2>
+        <div id="text-description" class="collapse show">
+          <div class="d-flex flex-wrap text-description align-items-center">
+            <div class="mt-1">抽選の申込みが完了しました。</div>
+            <div class="mt-1">引き続き抽選申込みを行う場合は、</div>
+            <div class="mt-1">続けて申込みボタンをクリックします。</div>
+          </div>
+        </div>
+        <button id="btn-light" type="button"
+          onclick="javascript:doAction(document.form1, gWOpeTransLotInstSrchVacantAction);">続けて申込み</button>
+      </article>
+    </div>
+  </main>
+  <input type="hidden" name="displayNo" value="plwdc1000">
+</form>
+</body>
+</html>

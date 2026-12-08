@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.Python
+.venv/
+venv/
+env/
+
+# macOS / Windows local files
+.DS_Store
+Thumbs.db
+
+# Logs and local runtime state
+*.log
+logs/
+run/
+diagnostics/
+
+# Local SQLite databases
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+
+# PyInstaller build outputs
+artifacts/build/
+artifacts/dist/
+build/
+dist/
+*.spec.bak
+
+# Local credentials
+*.secret.json
+*credentials*.json
+*service-account*.json
