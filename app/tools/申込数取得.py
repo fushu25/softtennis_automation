@@ -441,6 +441,9 @@ def main():
         print(f"⚠ {last_error}")
 
     if storage_mode == "sqlite":
+        if last_error and not sarue_counts and not hikari_counts:
+            print("⚠ 申込数を取得できなかったため、ローカルDBへの反映をスキップしました。")
+            return
         local_client.save_counts(
             mode,
             evening_dates,

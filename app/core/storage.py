@@ -253,8 +253,10 @@ class LocalCountsStorageClient:
             accounts = self.db.list_accounts(active_only=True)
             if accounts:
                 uid = str(accounts[0]["user_id"]).strip()
-                if not pw:
-                    pw = str(accounts[0].get("password", "") or "").strip()
+        if uid and not pw:
+            acc = self.db.get_account(uid)
+            if acc:
+                pw = str(acc.get("password", "") or "").strip()
         if not pw:
             pw = str(getattr(self.config, "password", "") or os.getenv("LOTTERY_PASSWORD", "")).strip()
         return uid, pw

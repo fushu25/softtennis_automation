@@ -1076,7 +1076,7 @@ async function init() {
   const initial = await window.pywebview.api.get_initial_state();
   state.targetYm = initial.targetYm || '';
   populateYearMonthControls(state.targetYm);
-  qs('app-version-badge').textContent = `v${initial.version || '2.0.3'}`;
+  qs('app-version-badge').textContent = `v${initial.version || '2.0.4'}`;
   workersInput.value = initial.workers || 3;
   setStatus({ text: initial.statusText || '待機中', state: initial.statusState || 'idle' });
   setProgress({ countsText: initial.progressText || '完了件数: 0 / 0', percent: initial.progressPercent || 0 });
@@ -1118,7 +1118,7 @@ qsa('#plan-phase-toggle [data-plan-phase]').forEach((btn) => {
   });
 });
 
-qs('plan-save-settings-btn').addEventListener('click', async () => {
+async function savePlanSettings(showFeedback = false) {
   const res = await window.pywebview.api.update_plan_settings(state.targetYm, {
     target_vote_limit: Number(qs('plan-vote-limit').value || 250),
     night_reserve_accounts: Number(qs('plan-night-reserve').value || 15),
@@ -1126,9 +1126,18 @@ qs('plan-save-settings-btn').addEventListener('click', async () => {
     counts_login_user_id: qs('plan-counts-uid').value,
     counts_login_password: qs('plan-counts-pw').value,
   });
-  if (!res.ok) await showAlert('エラー', res.message || '保存に失敗しました。');
+  if (!res || !res.ok) {
+    await showAlert('エラー', (res && res.message) || '保存に失敗しました。');
+    return false;
+  }
   await loadPlanDetail();
-});
+  if (showFeedback) {
+    await showAlert('保存完了', '計画設定を保存しました。');
+  }
+  return true;
+}
+
+qs('plan-save-settings-btn').addEventListener('click', () => savePlanSettings(true));
 
 qs('day-add-btn').addEventListener('click', async () => {
   const playDate = qs('day-add-date').value;
@@ -1168,6 +1177,8 @@ qs('plan-apply-rec-btn').addEventListener('click', async () => {
 });
 
 qs('plan-fetch-counts-btn').addEventListener('click', async () => {
+  const saved = await savePlanSettings(false);
+  if (!saved) return;
   const countsTool = state.tools.find((t) => t.requiresCountsMode);
   if (countsTool) await handleToolClick(countsTool, true);
 });

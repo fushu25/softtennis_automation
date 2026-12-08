@@ -319,12 +319,25 @@ class StorageAdapterChecks(unittest.TestCase):
             db_path = Path(tmp) / "counts.db"
             db = LocalDatabase(db_path)
             db.upsert_account("u1", password="pw1", active=1)
+            db.upsert_account("u2", password="pw2", active=1)
             plan = db.get_or_create_plan("2026-12")
             db.upsert_plan_day(plan["id"], "2026-12-16")
             cfg = SimpleNamespace(db_path=db_path, target_ym="2026-12", password="pw_common")
             counts_client = LocalCountsStorageClient(cfg, db=db)
             uid, pw = counts_client.get_login_info()
             self.assertEqual((uid, pw), ("u1", "pw1"))
+
+            # Specifying uid with empty plan password picks up that account's password (or falls back to common)
+            db.update_plan("2026-12", counts_login_user_id="u2", counts_login_password="")
+            self.assertEqual(counts_client.get_login_info(), ("u2", "pw2"))
+
+            # Non-empty plan password overrides account/common password, and clearing restores fallback
+            db.update_plan("2026-12", counts_login_password="pw_override")
+            self.assertEqual(counts_client.get_login_info(), ("u2", "pw_override"))
+            db.update_plan("2026-12", counts_login_user_id="u3_unknown", counts_login_password="")
+            self.assertEqual(counts_client.get_login_info(), ("u3_unknown", "pw_common"))
+            db.update_plan("2026-12", counts_login_user_id="", counts_login_password="")
+            self.assertEqual(counts_client.get_login_info(), ("u1", "pw1"))
             ev_dates, nt_dates = counts_client.get_target_dates("both")
             self.assertEqual(ev_dates, ["2026-12-16"])
             counts_client.save_counts(
