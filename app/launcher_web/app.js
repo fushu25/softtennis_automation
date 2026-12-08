@@ -904,6 +904,7 @@ async function runUpdateCheck(silent = false) {
   const info = await window.pywebview.api.check_for_updates();
   state.updateInfo = info;
   const banner = qs('update-banner');
+  const nowTime = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
   if (!info || !info.ok) {
     if (!silent && box) box.textContent = info ? info.message : '確認に失敗しました。';
     return;
@@ -912,12 +913,16 @@ async function runUpdateCheck(silent = false) {
     qs('update-banner-text').textContent = `v${info.latest_version} が利用可能です`;
     banner.classList.remove('hidden');
     if (box) {
-      box.textContent = `最新バージョン: v${info.latest_version} (現在 v${info.current_version})\n${info.release_notes || ''}`;
+      box.textContent = `最新バージョン: v${info.latest_version} (現在 v${info.current_version}) [${nowTime} 確認]\n${info.release_notes || ''}`;
     }
   } else {
     banner.classList.add('hidden');
     if (box) {
-      box.textContent = info.message || `最新版です (v${info.current_version})`;
+      if (!silent) {
+        box.textContent = `${info.message || `最新版です (v${info.current_version})`} [${nowTime} 確認]`;
+      } else {
+        box.textContent = '「更新を確認」を押すと最新バージョンを確認します。';
+      }
     }
   }
 }
@@ -1075,7 +1080,7 @@ async function init() {
   const initial = await window.pywebview.api.get_initial_state();
   state.targetYm = initial.targetYm || '';
   populateYearMonthControls(state.targetYm);
-  qs('app-version-badge').textContent = `v${initial.version || '2.0.5'}`;
+  qs('app-version-badge').textContent = `v${initial.version || '2.0.6'}`;
   workersInput.value = initial.workers || 3;
   setStatus({ text: initial.statusText || '待機中', state: initial.statusState || 'idle' });
   setProgress({ countsText: initial.progressText || '完了件数: 0 / 0', percent: initial.progressPercent || 0 });
@@ -1201,7 +1206,7 @@ qs('alloc-auto-night-btn').addEventListener('click', async () => {
 });
 
 qs('alloc-clear-unlocked-btn').addEventListener('click', async () => {
-  const ok = await showConfirm('確認', ['ロックされていない割り振りをクリアしますか？']);
+  const ok = await showConfirm('確認', ['「固定」チェックが付いていない割り振りをクリアしますか？']);
   if (!ok) return;
   await window.pywebview.api.clear_allocations(state.targetYm, null, true);
   await loadAllocations();
