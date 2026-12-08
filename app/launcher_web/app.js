@@ -814,7 +814,7 @@ async function runInstallUpdate() {
     return;
   }
   if (res.restarting) {
-    await showAlert('更新完了', '新しいバージョンを適用してアプリを再起動します。');
+    await showAlert('更新完了', res.message || '新しいバージョンを適用してアプリを再起動します。');
   } else {
     await showAlert('アップデート', res.message || '更新処理が完了しました。');
   }
@@ -941,7 +941,7 @@ async function init() {
   const initial = await window.pywebview.api.get_initial_state();
   state.targetYm = initial.targetYm || '';
   populateYearMonthControls(state.targetYm);
-  qs('app-version-badge').textContent = `v${initial.version || '2.0.1'}`;
+  qs('app-version-badge').textContent = `v${initial.version || '2.0.2'}`;
   workersInput.value = initial.workers || 3;
   setStatus({ text: initial.statusText || '待機中', state: initial.statusState || 'idle' });
   setProgress({ countsText: initial.progressText || '完了件数: 0 / 0', percent: initial.progressPercent || 0 });

@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+import ntpath
 import os
 import re
+import shlex
 import ssl
 import subprocess
 import sys
@@ -14,6 +16,11 @@ import zipfile
 from pathlib import Path
 
 from version import APP_VERSION, GITHUB_REPO
+
+try:
+    from .constants import LOG_DIR
+except Exception:
+    LOG_DIR = Path.home() / "Documents" / "抽選申込ツール" / "logs"
 
 
 USER_AGENT = "softtennis-automation-updater"
@@ -225,6 +232,122 @@ def download_and_prepare_update(download_url, expected_sha256="", token="", dest
     return zip_path
 
 
+def is_macos_translocated(path):
+    """macOS App Translocation 配下で起動されているか判定する。"""
+    return "apptranslocation" in str(path).lower()
+
+
+def resolve_macos_update_target(
+    app_bundle,
+    *,
+    applications_dir=Path("/Applications"),
+    home_dir=None,
+):
+    """更新先の .app パスと再配置フラグを返す。"""
+    bundle_path = Path(app_bundle)
+    parent = bundle_path.parent
+    needs_relocate = is_macos_translocated(bundle_path) or not os.access(str(parent), os.W_OK)
+    if needs_relocate:
+        apps_dir = Path(applications_dir)
+        if apps_dir.exists() and os.access(str(apps_dir), os.W_OK):
+            return (apps_dir / "抽選ツール.app", True)
+        base_home = Path(home_dir) if home_dir is not None else Path.home()
+        return (base_home / "Applications" / "抽選ツール.app", True)
+    return (bundle_path, False)
+
+
+def _ps_single_quote(value):
+    """PowerShell 用のシングルクォート文字列にエスケープする。"""
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def build_macos_update_script(pid, pkg, stage_dir, target_app, log_path):
+    """macOS 用の自己置換・再起動 bash スクリプトを生成する。"""
+    pkg_q = shlex.quote(str(pkg))
+    stage_q = shlex.quote(str(stage_dir))
+    target_path = Path(target_app)
+    target_q = shlex.quote(str(target_path))
+    target_parent_q = shlex.quote(str(target_path.parent))
+    log_path_obj = Path(log_path)
+    log_q = shlex.quote(str(log_path_obj))
+    log_parent_q = shlex.quote(str(log_path_obj.parent))
+
+    return (
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        f"mkdir -p {log_parent_q}\n"
+        f"LOG_FILE={log_q}\n"
+        "exec >> \"$LOG_FILE\" 2>&1\n"
+        f"PID={int(pid)}\n"
+        "echo \"[updater] $(date '+%Y-%m-%d %H:%M:%S') start pid=$PID\"\n"
+        "while kill -0 \"$PID\" 2>/dev/null; do sleep 0.3; done\n"
+        "sleep 0.5\n"
+        f"PKG={pkg_q}\n"
+        f"STAGE_DIR={stage_q}\n"
+        f"TARGET={target_q}\n"
+        f"TARGET_PARENT={target_parent_q}\n"
+        "BACKUP=\"${TARGET}.bak\"\n"
+        "echo \"[updater] extracting $PKG -> $STAGE_DIR\"\n"
+        "rm -rf \"$STAGE_DIR\"\n"
+        "mkdir -p \"$STAGE_DIR\"\n"
+        "ditto -x -k \"$PKG\" \"$STAGE_DIR\"\n"
+        "NEW_APP=$(find \"$STAGE_DIR\" -maxdepth 3 -name '*.app' -print | awk 'NR==1{print}')\n"
+        "if [ -z \"$NEW_APP\" ]; then\n"
+        "  echo \"[updater] ERROR: .app bundle not found in $STAGE_DIR\"\n"
+        "  exit 1\n"
+        "fi\n"
+        "mkdir -p \"$TARGET_PARENT\"\n"
+        "rm -rf \"$BACKUP\"\n"
+        "if [ -e \"$TARGET\" ]; then\n"
+        "  echo \"[updater] backing up $TARGET -> $BACKUP\"\n"
+        "  mv \"$TARGET\" \"$BACKUP\"\n"
+        "fi\n"
+        "echo \"[updater] installing $NEW_APP -> $TARGET\"\n"
+        "if ! ditto \"$NEW_APP\" \"$TARGET\"; then\n"
+        "  echo \"[updater] ERROR: ditto copy failed, restoring backup\"\n"
+        "  rm -rf \"$TARGET\"\n"
+        "  if [ -e \"$BACKUP\" ]; then\n"
+        "    mv \"$BACKUP\" \"$TARGET\" || true\n"
+        "  fi\n"
+        "  exit 1\n"
+        "fi\n"
+        "rm -rf \"$BACKUP\"\n"
+        "rm -rf \"$STAGE_DIR\"\n"
+        "echo \"[updater] launching $TARGET\"\n"
+        "open -n \"$TARGET\" || open \"$TARGET\"\n"
+    )
+
+
+def build_windows_update_script(pid, new_root, app_dir, log_path):
+    """Windows 用の自己置換・再起動 PowerShell スクリプトを生成する。"""
+    src_q = _ps_single_quote(str(new_root))
+    dst_q = _ps_single_quote(str(app_dir))
+    log_q = _ps_single_quote(str(log_path))
+    exe_q = _ps_single_quote(ntpath.join(str(app_dir), "抽選ツール.exe"))
+
+    return (
+        f"$pidToWait = {int(pid)}\n"
+        f"$logFile = {log_q}\n"
+        "$logDir = Split-Path -Parent $logFile\n"
+        "if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }\n"
+        "Add-Content -Path $logFile -Value (\"[updater] start pid=\" + $pidToWait) -Encoding UTF8\n"
+        "while (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 300 }\n"
+        "Start-Sleep -Milliseconds 500\n"
+        f"$src = {src_q}\n"
+        f"$dst = {dst_q}\n"
+        f"$exePath = {exe_q}\n"
+        "try {\n"
+        "    Add-Content -Path $logFile -Value (\"[updater] copying \" + $src + \" -> \" + $dst) -Encoding UTF8\n"
+        "    Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force\n"
+        "    Add-Content -Path $logFile -Value (\"[updater] launching \" + $exePath) -Encoding UTF8\n"
+        "    Start-Process -FilePath $exePath\n"
+        "} catch {\n"
+        "    Add-Content -Path $logFile -Value (\"[updater] ERROR: \" + $_.Exception.Message) -Encoding UTF8\n"
+        "    exit 1\n"
+        "}\n"
+    )
+
+
 def apply_update_and_restart(zip_path):
     pkg = Path(zip_path).resolve()
     if not pkg.exists():
@@ -238,31 +361,23 @@ def apply_update_and_restart(zip_path):
             "message": f"開発環境（ソース実行中）のため自動置換はスキップしました。\n取得済み: {pkg}",
         }
 
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    log_path = LOG_DIR / "updater.log"
     pid = os.getpid()
     if sys.platform == "darwin":
         # sys.executable -> .../抽選ツール.app/Contents/MacOS/抽選ツール
         app_bundle = Path(sys.executable).resolve().parents[2]
         if app_bundle.suffix != ".app":
             raise RuntimeError(f"macOS .app バンドルを特定できません: {app_bundle}")
+        target_app, relocated = resolve_macos_update_target(app_bundle)
         stage_dir = pkg.parent / "extracted"
         script_path = pkg.parent / "apply_update.sh"
-        script_content = (
-            "#!/usr/bin/env bash\n"
-            "set -euo pipefail\n"
-            f"PID={pid}\n"
-            "while kill -0 \"$PID\" 2>/dev/null; do sleep 0.3; done\n"
-            f"rm -rf {json.dumps(str(stage_dir))}\n"
-            f"mkdir -p {json.dumps(str(stage_dir))}\n"
-            f"ditto -x -k {json.dumps(str(pkg))} {json.dumps(str(stage_dir))}\n"
-            f"NEW_APP=$(find {json.dumps(str(stage_dir))} -maxdepth 3 -name '*.app' | head -n 1)\n"
-            "if [ -z \"$NEW_APP\" ]; then exit 1; fi\n"
-            f"TARGET={json.dumps(str(app_bundle))}\n"
-            "BACKUP=\"${TARGET}.bak\"\n"
-            "rm -rf \"$BACKUP\"\n"
-            "mv \"$TARGET\" \"$BACKUP\"\n"
-            "mv \"$NEW_APP\" \"$TARGET\"\n"
-            "rm -rf \"$BACKUP\"\n"
-            "open -a \"$TARGET\"\n"
+        script_content = build_macos_update_script(
+            pid,
+            pkg,
+            stage_dir,
+            target_app,
+            log_path,
         )
         script_path.write_text(script_content, encoding="utf-8")
         os.chmod(script_path, 0o755)
@@ -272,7 +387,19 @@ def apply_update_and_restart(zip_path):
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        return {"ok": True, "restarting": True, "target": str(app_bundle)}
+        res = {
+            "ok": True,
+            "restarting": True,
+            "target": str(target_app),
+            "relocated": relocated,
+            "log_path": str(log_path),
+        }
+        if relocated:
+            res["message"] = (
+                f"新しいバージョンを {target_app} に配置して再起動します。"
+                "（次回以降はここから起動してください）"
+            )
+        return res
 
     if sys.platform == "win32":
         app_dir = Path(sys.executable).resolve().parent
@@ -288,22 +415,25 @@ def apply_update_and_restart(zip_path):
             raise RuntimeError("更新ZIP内に 抽選ツール.exe が見つかりません。")
         new_root = exe_candidates[0].parent
         script_path = pkg.parent / "apply_update.ps1"
-        script_content = (
-            f"$pidToWait = {pid}\n"
-            "while (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 300 }\n"
-            f"$src = {json.dumps(str(new_root))}\n"
-            f"$dst = {json.dumps(str(app_dir))}\n"
-            "Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force\n"
-            "Start-Process -FilePath (Join-Path $dst '抽選ツール.exe')\n"
+        script_content = build_windows_update_script(
+            pid,
+            new_root,
+            app_dir,
+            log_path,
         )
-        script_path.write_text(script_content, encoding="utf-8")
+        script_path.write_text(script_content, encoding="utf-8-sig")
         subprocess.Popen(
             ["powershell", "-ExecutionPolicy", "Bypass", "-File", str(script_path)],
             creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        return {"ok": True, "restarting": True, "target": str(app_dir)}
+        return {
+            "ok": True,
+            "restarting": True,
+            "target": str(app_dir),
+            "log_path": str(log_path),
+        }
 
     return {
         "ok": True,

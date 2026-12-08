@@ -843,7 +843,7 @@ class WebLauncherAPI:
                     pass
                 os._exit(0)
 
-            threading.Timer(0.6, _exit_soon).start()
+            threading.Timer(1.2, _exit_soon).start()
         return res
 
     # === Settings / Help / Diagnostics ===

@@ -5,6 +5,8 @@ import datetime
 import hashlib
 import importlib
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -32,9 +34,13 @@ from core.planner import (
 )
 from core.storage import LocalCountsStorageClient, LocalDBStorageClient
 from launcher_core.updater import (
+    build_macos_update_script,
+    build_windows_update_script,
+    is_macos_translocated,
     is_newer_version,
     parse_release_payload,
     parse_version,
+    resolve_macos_update_target,
     verify_sha256,
 )
 from tool_registry import get_output_header
@@ -451,6 +457,125 @@ class ConfirmWinAndUpdaterChecks(unittest.TestCase):
             self.assertEqual(verify_sha256(sample, digest), digest)
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 verify_sha256(sample, "0" * 64)
+
+    def test_updater_scripts_unicode_and_translocation(self):
+        translocated = "/private/var/folders/cw/abc/T/AppTranslocation/UUID-1/d/抽選ツール 2.app"
+        self.assertTrue(is_macos_translocated(translocated))
+        self.assertFalse(is_macos_translocated("/Applications/抽選ツール.app"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            apps_dir = tmp_dir / "Applications"
+            apps_dir.mkdir()
+            home_dir = tmp_dir / "home"
+            home_dir.mkdir()
+
+            target1, reloc1 = resolve_macos_update_target(
+                translocated,
+                applications_dir=apps_dir,
+                home_dir=home_dir,
+            )
+            self.assertTrue(reloc1)
+            self.assertEqual(target1, apps_dir / "抽選ツール.app")
+
+            missing_apps = tmp_dir / "MissingApplications"
+            target2, reloc2 = resolve_macos_update_target(
+                translocated,
+                applications_dir=missing_apps,
+                home_dir=home_dir,
+            )
+            self.assertTrue(reloc2)
+            self.assertEqual(target2, home_dir / "Applications" / "抽選ツール.app")
+
+            regular_app = apps_dir / "抽選ツール 2.app"
+            regular_app.mkdir()
+            target3, reloc3 = resolve_macos_update_target(
+                regular_app,
+                applications_dir=apps_dir,
+                home_dir=home_dir,
+            )
+            self.assertFalse(reloc3)
+            self.assertEqual(target3, regular_app)
+
+            pkg_path = tmp_dir / "update_package.zip"
+            stage_dir = tmp_dir / "extracted"
+            log_path = tmp_dir / "logs" / "updater.log"
+            script_text = build_macos_update_script(
+                99999999,
+                pkg_path,
+                stage_dir,
+                regular_app,
+                log_path,
+            )
+            self.assertIn("抽選ツール 2.app", script_text)
+            self.assertNotIn("\\u62bd", script_text)
+
+            if sys.platform != "win32":
+                script_file = tmp_dir / "apply_update.sh"
+                script_file.write_text(script_text, encoding="utf-8")
+                os.chmod(script_file, 0o755)
+                subprocess.run(["/bin/bash", "-n", str(script_file)], check=True)
+
+            if sys.platform == "darwin":
+                # Create dummy old app bundle
+                old_marker = regular_app / "Contents" / "MacOS" / "version.txt"
+                old_marker.parent.mkdir(parents=True, exist_ok=True)
+                old_marker.write_text("2.0.0", encoding="utf-8")
+
+                # Create zip with new app bundle
+                with zipfile.ZipFile(pkg_path, "w") as zf:
+                    zf.writestr("抽選ツール.app/Contents/MacOS/version.txt", "2.0.2")
+
+                # Dead child process PID so wait loop finishes immediately
+                dead_proc = subprocess.Popen([sys.executable, "-c", "pass"])
+                dead_proc.wait()
+
+                # Stub `open` command to capture relaunch args without opening GUI
+                bin_dir = tmp_dir / "bin"
+                bin_dir.mkdir()
+                opened_log = tmp_dir / "opened.txt"
+                open_stub = bin_dir / "open"
+                open_stub.write_text(
+                    f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > {json.dumps(str(opened_log))}\n",
+                    encoding="utf-8",
+                )
+                os.chmod(open_stub, 0o755)
+
+                e2e_script = build_macos_update_script(
+                    dead_proc.pid,
+                    pkg_path,
+                    stage_dir,
+                    regular_app,
+                    log_path,
+                )
+                e2e_file = tmp_dir / "e2e_apply.sh"
+                e2e_file.write_text(e2e_script, encoding="utf-8")
+                os.chmod(e2e_file, 0o755)
+
+                env = os.environ.copy()
+                env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+                proc = subprocess.run(
+                    ["/bin/bash", str(e2e_file)],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr}")
+                self.assertEqual(old_marker.read_text(encoding="utf-8"), "2.0.2")
+                self.assertTrue(log_path.exists())
+                self.assertGreater(log_path.stat().st_size, 0)
+                self.assertFalse(Path(f"{regular_app}.bak").exists())
+                self.assertIn(str(regular_app), opened_log.read_text(encoding="utf-8"))
+
+            ps_script = build_windows_update_script(
+                12345,
+                "C:\\Users\\O'Brien\\AppData\\Local\\Temp\\extracted\\抽選ツール",
+                "C:\\Apps\\O'Brien\\抽選ツール",
+                "C:\\Users\\O'Brien\\Documents\\抽選申込ツール\\logs\\updater.log",
+            )
+            self.assertIn("抽選ツール", ps_script)
+            self.assertNotIn("\\u62bd", ps_script)
+            self.assertIn("O''Brien", ps_script)
 
 
 if __name__ == "__main__":
