@@ -646,7 +646,7 @@ function renderAllocations(data, warnings = []) {
   qs('alloc-count-label').textContent = String(data.allocations.length);
   const listBody = qs('alloc-list-tbody');
   if (!data.allocations.length) {
-    listBody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:24px;">割り振りデータがありません。「夕方分を自動割り振り」を押してください。</td></tr>`;
+    listBody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:24px;">割り振りデータがありません。「夕方分を自動割り振り」を押してください。</td></tr>`;
     return;
   }
 
@@ -677,7 +677,6 @@ function renderAllocations(data, warnings = []) {
           </select>
         </td>
         <td><select class="input input-md alloc-park">${parkOpts(a.park_code)}</select></td>
-        <td class="cell-num">W${a.week_offset}/C${a.col_index}</td>
         <td><input type="checkbox" class="alloc-lock" ${a.locked ? 'checked' : ''} /></td>
       </tr>`;
     })
@@ -1080,7 +1079,7 @@ async function init() {
   const initial = await window.pywebview.api.get_initial_state();
   state.targetYm = initial.targetYm || '';
   populateYearMonthControls(state.targetYm);
-  qs('app-version-badge').textContent = `v${initial.version || '2.0.6'}`;
+  qs('app-version-badge').textContent = `v${initial.version || '2.0.7'}`;
   workersInput.value = initial.workers || 3;
   setStatus({ text: initial.statusText || '待機中', state: initial.statusState || 'idle' });
   setProgress({ countsText: initial.progressText || '完了件数: 0 / 0', percent: initial.progressPercent || 0 });
