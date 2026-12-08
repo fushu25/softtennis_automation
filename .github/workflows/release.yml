@@ -68,8 +68,8 @@ jobs:
         shell: powershell
         run: |
           powershell -ExecutionPolicy Bypass -File packaging/build_windows.ps1
-          ./artifacts/dist/抽選ツール/抽選ツール.exe --run-tool tools/存在しない.py
-          if ($LASTEXITCODE -ne 2) { exit 1 }
+          $p = Start-Process -FilePath ".\artifacts\dist\抽選ツール\抽選ツール.exe" -ArgumentList "--run-tool", "tools/存在しない.py" -Wait -PassThru
+          if ($p.ExitCode -ne 2) { Write-Error "Unexpected exit code: $($p.ExitCode)"; exit 1 }
           Compress-Archive -Path artifacts/dist/抽選ツール/* -DestinationPath chussen-tool-windows.zip -Force
 
       - name: Upload Windows artifact

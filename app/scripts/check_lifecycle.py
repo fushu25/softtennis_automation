@@ -139,8 +139,8 @@ class LauncherLifecycleChecks(unittest.TestCase):
         process.pid = 123456
         process._termination_lock = threading.Lock()
         process._group_killed = False
-        with patch("launcher_core.process_lifecycle.os.getpgrp", return_value=789):
-            with patch("launcher_core.process_lifecycle.os.killpg") as kill_group:
+        with patch("launcher_core.process_lifecycle.os.getpgrp", return_value=789, create=True):
+            with patch("launcher_core.process_lifecycle.os.killpg", create=True) as kill_group:
                 process._signal_group(9)
                 process._signal_group(9)
         kill_group.assert_called_once_with(123456, 9)

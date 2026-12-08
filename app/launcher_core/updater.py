@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -50,9 +51,22 @@ def _github_headers(token="", accept="application/vnd.github+json"):
     return headers
 
 
+def _build_ssl_context():
+    try:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        pass
+    mac_ca = Path("/etc/ssl/cert.pem")
+    if mac_ca.exists():
+        return ssl.create_default_context(cafile=str(mac_ca))
+    return ssl.create_default_context()
+
+
 def _http_get_bytes(url, *, token="", accept="application/vnd.github+json", timeout=15):
     req = urllib.request.Request(url, headers=_github_headers(token=token, accept=accept))
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context()) as resp:
         return resp.read()
 
 
@@ -196,7 +210,11 @@ def download_and_prepare_update(download_url, expected_sha256="", token="", dest
         download_url,
         headers=_github_headers(token=token, accept="application/octet-stream"),
     )
-    with urllib.request.urlopen(req, timeout=120) as resp, zip_path.open("wb") as out:
+    with urllib.request.urlopen(
+        req,
+        timeout=120,
+        context=_build_ssl_context(),
+    ) as resp, zip_path.open("wb") as out:
         while True:
             chunk = resp.read(65536)
             if not chunk:
