@@ -20,6 +20,7 @@ from core.import_export import (
     export_rows_to_csv,
     import_accounts_from_csv,
     import_accounts_from_xlsx,
+    select_latest_roster_tab,
 )
 from core.local_db import LocalDatabase
 from core.lottery_progress import LotteryProgressTracker, SimpleProgressTracker
@@ -63,6 +64,9 @@ class LocalDatabaseChecks(unittest.TestCase):
             self.assertEqual(len(db.list_accounts()), 2)
             self.assertEqual(db.get_account("10000001")["owner_name"], "田中")
 
+            db.clear_accounts()
+            self.assertEqual(len(db.list_accounts()), 0)
+
 
 class CalendarRoundTripChecks(unittest.TestCase):
     def test_grid_position_round_trips_all_days_normal_and_leap_year(self):
@@ -83,10 +87,17 @@ class CalendarRoundTripChecks(unittest.TestCase):
 
 class PlannerAndAllocationChecks(unittest.TestCase):
     def test_vote_calculations_evening_and_night(self):
-        res1 = calculate_required_votes(11, 3, 8, min_votes=3, extra_buffer=0)
+        res1 = calculate_required_votes(11, 3, 8, min_votes=0, extra_buffer=0)
         self.assertEqual(res1["recommended_votes"], 7)
 
-        res_min = calculate_required_votes(2, 3, 8, min_votes=3, extra_buffer=1)
+        res_floor3 = calculate_required_votes(0, 3, 8, min_votes=0, extra_buffer=0)
+        self.assertEqual(res_floor3["base_votes"], 3)
+        self.assertEqual(res_floor3["recommended_votes"], 3)
+
+        res_floor1 = calculate_required_votes(0, 1, 8, min_votes=0, extra_buffer=0)
+        self.assertEqual(res_floor1["recommended_votes"], 1)
+
+        res_min = calculate_required_votes(2, 3, 8, min_votes=0, extra_buffer=1)
         self.assertEqual(res_min["base_votes"], 3)
         self.assertEqual(res_min["recommended_votes"], 4)
 
@@ -357,6 +368,13 @@ class ImportExportChecks(unittest.TestCase):
             res2 = import_accounts_from_csv(db, csv_path)
             self.assertEqual(res2["imported"], 1)
             self.assertEqual(db.get_account("10000011")["owner_name"], "鈴木")
+
+    def test_select_latest_roster_tab(self):
+        self.assertEqual(
+            select_latest_roster_tab(["2026.10", "2026.12", "2027.1", "4月確定2026"]),
+            "2027.1",
+        )
+        self.assertIsNone(select_latest_roster_tab(["4月確定2026", "まとめ"]))
 
 
 class ConfirmWinAndUpdaterChecks(unittest.TestCase):

@@ -143,7 +143,7 @@ def coerce_settings(settings):
             raw = raw.lower()
             if raw not in {"sqlite", "sheets"}:
                 return {}, "保存モードは sqlite または sheets を指定してください。"
-        if key in {"sheets_input_id", "sheets_output_id"}:
+        if key in {"sheets_input_id", "sheets_output_id", "roster_sheet_id"}:
             raw = parse_sheet_id(raw)
         if key in RANGE_SETTING_KEYS:
             raw = normalize_a1_range(raw)

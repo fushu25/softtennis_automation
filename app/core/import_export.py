@@ -8,6 +8,31 @@ from pathlib import Path
 
 from core.lottery_sheets import build_sheets_service, execute_google_request
 
+DEFAULT_ROSTER_SHEET_ID = "1GZSXCS6TYkfvarsYJoHVhCnqmgbffmKGxTWelqh4pFI"
+
+
+def extract_spreadsheet_id(value):
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    m = re.search(r"/spreadsheets/d/([a-zA-Z0-9-_]+)", raw)
+    if m:
+        return m.group(1)
+    return raw
+
+
+def select_latest_roster_tab(sheet_titles):
+    candidates = []
+    for title in sheet_titles or []:
+        t = str(title or "").strip()
+        m = re.fullmatch(r"(\d{4})\.(\d{1,2})", t)
+        if m:
+            candidates.append(((int(m.group(1)), int(m.group(2))), t))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
 
 def _read_text_with_fallback(path):
     raw = Path(path).read_bytes()
@@ -259,6 +284,133 @@ def import_from_google_sheets(db, settings):
 
     count = db.bulk_upsert_accounts(items)
     return {"imported": count, "with_limit_info": len(limit_map)}
+
+
+def import_from_roster_sheet(
+    db,
+    settings,
+    *,
+    sheet_id_or_url="",
+    tab_name="",
+    replace_existing=True,
+):
+    cred_path = str(settings.get("sheets_credentials", "") or "").strip()
+    if not cred_path or not Path(cred_path).exists():
+        raise FileNotFoundError(f"サービスアカウントJSONが見つかりません: {cred_path}")
+
+    spreadsheet_id = (
+        extract_spreadsheet_id(sheet_id_or_url)
+        or extract_spreadsheet_id(settings.get("roster_sheet_id"))
+        or DEFAULT_ROSTER_SHEET_ID
+    )
+    service = build_sheets_service(
+        cred_path,
+        ["https://www.googleapis.com/auth/spreadsheets.readonly"],
+    )
+    meta = execute_google_request(
+        service.spreadsheets().get(
+            spreadsheetId=spreadsheet_id,
+            fields="properties(title),sheets(properties(title))",
+        ),
+        "Google Sheets名簿メタ取得",
+    )
+    title = meta.get("properties", {}).get("title", "")
+    sheet_titles = [
+        s.get("properties", {}).get("title", "")
+        for s in meta.get("sheets", [])
+        if s.get("properties", {}).get("title")
+    ]
+    selected_tab = str(tab_name or "").strip()
+    if not selected_tab:
+        selected_tab = select_latest_roster_tab(sheet_titles)
+    if not selected_tab:
+        raise ValueError("名簿シート内に「YYYY.M」形式（例: 2027.1）のタブが見つかりません。タブ名を指定してください。")
+
+    escaped_tab = selected_tab.replace("'", "''")
+    rows = execute_google_request(
+        service.spreadsheets().values().get(
+            spreadsheetId=spreadsheet_id,
+            range=f"'{escaped_tab}'!A:F",
+        ),
+        f"Google Sheets名簿読取 {selected_tab}!A:F",
+    ).get("values", [])
+
+    if not rows:
+        raise ValueError(f"タブ「{selected_tab}」にデータがありません。")
+
+    header = [str(c or "").strip() for c in rows[0]]
+    col_map = {}
+    for idx, col in enumerate(header):
+        if col in {"名前", "氏名", "名義", "名義人", "s"}:
+            col_map.setdefault("owner_name", idx)
+        elif col in {"ログイン番号", "会員番号", "利用者番号", "ID", "id"}:
+            col_map.setdefault("user_id", idx)
+        elif col == "ペナ" or col.startswith("更新"):
+            col_map.setdefault("penalty_status", idx)
+        elif col in {"有効期限", "期限"}:
+            col_map.setdefault("expiry_date", idx)
+        elif col == "紹介者":
+            col_map.setdefault("intro", idx)
+        elif col == "担当":
+            col_map.setdefault("staff", idx)
+
+    if "user_id" not in col_map:
+        col_map = {
+            "owner_name": 0,
+            "user_id": 1,
+            "penalty_status": 2,
+            "expiry_date": 3,
+            "intro": 4,
+            "staff": 5,
+        }
+        data_rows = rows
+    else:
+        data_rows = rows[1:]
+
+    def _cell(r, key):
+        idx = col_map.get(key)
+        if idx is None or idx >= len(r):
+            return ""
+        return str(r[idx] if r[idx] is not None else "").strip()
+
+    items = []
+    seen = set()
+    for row in data_rows:
+        if not row:
+            continue
+        uid = _cell(row, "user_id")
+        if not uid or not uid[0].isdigit() or uid in seen:
+            continue
+        seen.add(uid)
+        intro = _cell(row, "intro")
+        staff = _cell(row, "staff")
+        note_parts = []
+        if intro:
+            note_parts.append(f"紹介: {intro}")
+        if staff:
+            note_parts.append(f"担当: {staff}")
+        items.append(
+            {
+                "user_id": uid,
+                "owner_name": _cell(row, "owner_name"),
+                "penalty_status": _cell(row, "penalty_status"),
+                "expiry_date": _cell(row, "expiry_date"),
+                "notes": " / ".join(note_parts),
+                "sort_order": len(items) + 1,
+            }
+        )
+
+    if not items:
+        raise ValueError(f"タブ「{selected_tab}」から有効なログイン番号を読み取れませんでした。")
+
+    if replace_existing:
+        db.clear_accounts()
+    count = db.bulk_upsert_accounts(items)
+    return {
+        "imported": count,
+        "tab_name": selected_tab,
+        "spreadsheet_title": title,
+    }
 
 
 def export_rows_to_csv(file_path, header, rows):

@@ -1,3 +1,5 @@
+import calendar
+import datetime
 import json
 import os
 import threading
@@ -12,6 +14,7 @@ from core.import_export import (
     import_accounts_from_csv,
     import_accounts_from_xlsx,
     import_from_google_sheets,
+    import_from_roster_sheet,
 )
 from core.local_db import LocalDatabase, default_target_ym
 from core.planner import (
@@ -344,6 +347,43 @@ class WebLauncherAPI:
         db.delete_plan_day(plan["id"], play_date)
         return {"ok": True}
 
+    def add_plan_days_by_weekdays(self, target_ym, weekdays, payload=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            year_str, month_str = ym.split("-", 1)
+            year = int(year_str)
+            month = int(month_str)
+            month_days = calendar.monthrange(year, month)[1]
+        except Exception as exc:
+            return {"ok": False, "message": f"対象月の形式が不正です: {ym} ({exc})"}
+
+        target_weekdays = {int(w) for w in (weekdays or [])}
+        data = dict(payload or {})
+        desired_17 = int(data.get("desired_courts_17", 3) or 0)
+        desired_19 = int(data.get("desired_courts_19", 1) or 0)
+        park_code = str(data.get("selected_park_code", "sarue") or "sarue").strip()
+
+        db = self._db()
+        plan = db.get_or_create_plan(ym)
+        existing_dates = {d["play_date"] for d in db.list_plan_days(plan["id"])}
+        added = 0
+        for day_num in range(1, month_days + 1):
+            d = datetime.date(year, month, day_num)
+            if d.weekday() not in target_weekdays:
+                continue
+            date_str = d.isoformat()
+            if date_str in existing_dates:
+                continue
+            db.upsert_plan_day(
+                plan["id"],
+                date_str,
+                desired_courts_17=desired_17,
+                desired_courts_19=desired_19,
+                selected_park_code=park_code,
+            )
+            added += 1
+        return {"ok": True, "added": added}
+
     def apply_recommended_votes(self, target_ym=None, phase="evening"):
         ym = str(target_ym or self.target_ym or default_target_ym()).strip()
         db = self._db()
@@ -595,6 +635,19 @@ class WebLauncherAPI:
             return {"ok": True, **res}
         except Exception as exc:
             return {"ok": False, "message": f"Googleシートからの移行に失敗しました: {exc}"}
+
+    def import_from_roster_sheet(self, sheet_url="", tab_name="", replace_existing=True):
+        try:
+            res = import_from_roster_sheet(
+                self._db(),
+                self.settings,
+                sheet_id_or_url=sheet_url,
+                tab_name=tab_name,
+                replace_existing=bool(replace_existing),
+            )
+            return {"ok": True, **res}
+        except Exception as exc:
+            return {"ok": False, "message": f"名簿シートからの取込に失敗しました: {exc}"}
 
     def export_csv_dialog(self, dataset, target_ym=None):
         if not self.window or webview is None:

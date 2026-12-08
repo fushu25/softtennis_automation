@@ -12,14 +12,17 @@
       <div class="header-brand">
         <div class="title-row">
           <h1>抽選ツール ランチャー</h1>
-          <span id="app-version-badge" class="badge">v2.0.0</span>
+          <span id="app-version-badge" class="badge">v2.0.1</span>
         </div>
         <p>計画・申込数取得・票数計算・自動割り振り・抽選実行・結果確認をアプリ内で完結できます。</p>
       </div>
       <div class="header-controls">
         <div class="month-picker">
-          <label for="target-ym-input">対象月</label>
-          <input id="target-ym-input" class="input input-month" type="month" />
+          <label for="target-year-select">対象月</label>
+          <button id="month-prev-btn" type="button" class="btn btn-ghost btn-sm" title="前月">◀</button>
+          <select id="target-year-select" class="input select-ym" aria-label="対象年"></select>
+          <select id="target-month-select" class="input select-ym" aria-label="対象月"></select>
+          <button id="month-next-btn" type="button" class="btn btn-ghost btn-sm" title="次月">▶</button>
         </div>
         <div id="update-banner" class="update-banner hidden">
           <span id="update-banner-text">新バージョンがあります</span>
@@ -67,24 +70,18 @@
         <div class="add-day-bar">
           <span class="section-title">練習日を追加</span>
           <input id="day-add-date" class="input input-date" type="date" />
-          <select id="day-add-type" class="input input-md">
-            <option value="義務練">義務練</option>
-            <option value="自主練">自主練</option>
-            <option value="練習試合">練習試合</option>
-          </select>
           <label>17-19面 <input id="day-add-c17" class="input input-xs" type="number" min="0" max="8" value="3" /></label>
           <label>19-21面 <input id="day-add-c19" class="input input-xs" type="number" min="0" max="8" value="1" /></label>
-          <label>下限17 <input id="day-add-m17" class="input input-xs" type="number" min="0" max="50" value="3" /></label>
-          <label>下限19 <input id="day-add-m19" class="input input-xs" type="number" min="0" max="50" value="2" /></label>
           <select id="day-add-park" class="input input-md"></select>
           <button id="day-add-btn" class="btn btn-primary">+ 日付追加</button>
+          <button id="day-add-wed-fri-btn" class="btn btn-ghost">+ 水・金を一括追加</button>
         </div>
       </div>
 
       <div class="card table-card">
         <div class="section-heading">
           <h2 class="section-title" id="plan-table-title">練習日・必要票数一覧（夕方計画）</h2>
-          <span class="section-note">必要票数は `ROUNDUP(他団体票数 × 希望面数 / (総面数 − 希望面数))` で自動計算</span>
+          <span class="section-note">必要票数 = MAX(希望面数, ROUNDUP(他団体票数 × 希望面数 / (総面数 − 希望面数))) + 上乗せ票</span>
         </div>
         <div class="table-wrap">
           <table class="data-table" id="plan-days-table">
@@ -288,7 +285,7 @@
               <button id="acc-add-btn" class="btn btn-primary">+ 追加</button>
               <button id="acc-import-csv-btn" class="btn btn-ghost">CSV取込</button>
               <button id="acc-import-xlsx-btn" class="btn btn-ghost">Excel取込</button>
-              <button id="acc-import-sheets-btn" class="btn btn-ghost">旧Googleシート移行</button>
+              <button id="acc-import-sheets-btn" class="btn btn-ghost">名簿シートから最新取込</button>
               <button id="acc-export-csv-btn" class="btn btn-ghost">CSV出力</button>
             </div>
           </div>
@@ -351,6 +348,10 @@
                   <label>サービスアカウントJSON</label>
                   <input data-setting="sheets_credentials" type="text" autocomplete="off" spellcheck="false" />
                   <button id="settings-file" type="button" class="btn btn-ghost">選択</button>
+                </div>
+                <div class="field">
+                  <label>名簿シートID / URL</label>
+                  <input data-setting="roster_sheet_id" type="text" autocomplete="off" />
                 </div>
                 <div class="field">
                   <label>入力シートID / URL</label>
@@ -463,6 +464,25 @@
       <div class="modal-actions">
         <button id="acc-form-cancel" class="btn btn-ghost">キャンセル</button>
         <button id="acc-form-save" class="btn btn-primary">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="roster-import-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <h3>名簿シートから最新アカウント取込</h3>
+      <p>指定したGoogleスプレッドシートの最新月タブ（例: 2027.1）から名簿を取り込みます。</p>
+      <div class="settings-grid">
+        <div class="field"><label>名簿シートID / URL</label><input id="roster-sheet-url" type="text" /></div>
+        <div class="field"><label>タブ名(空欄で自動)</label><input id="roster-tab-name" type="text" placeholder="例: 2027.1（空欄なら最新月を自動選択）" /></div>
+        <div class="field">
+          <label>取込方法</label>
+          <label class="row-left"><input id="roster-replace-check" type="checkbox" checked /> 既存台帳を最新名簿で入れ替える</label>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button id="roster-import-cancel" class="btn btn-ghost">キャンセル</button>
+        <button id="roster-import-ok" class="btn btn-primary">取り込む</button>
       </div>
     </div>
   </div>

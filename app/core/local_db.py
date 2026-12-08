@@ -119,11 +119,11 @@ class LocalDatabase:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     plan_id INTEGER NOT NULL REFERENCES monthly_plans(id) ON DELETE CASCADE,
                     play_date TEXT NOT NULL,
-                    day_type TEXT NOT NULL DEFAULT '義務練',
+                    day_type TEXT NOT NULL DEFAULT '',
                     desired_courts_17 INTEGER NOT NULL DEFAULT 3,
                     desired_courts_19 INTEGER NOT NULL DEFAULT 1,
-                    min_votes_17 INTEGER NOT NULL DEFAULT 3,
-                    min_votes_19 INTEGER NOT NULL DEFAULT 2,
+                    min_votes_17 INTEGER NOT NULL DEFAULT 0,
+                    min_votes_19 INTEGER NOT NULL DEFAULT 0,
                     selected_park_code TEXT NOT NULL DEFAULT 'sarue',
                     evening_sarue_17 INTEGER,
                     evening_sarue_19 INTEGER,
@@ -428,6 +428,10 @@ class LocalDatabase:
     def delete_account(self, user_id):
         with self._connect() as conn:
             conn.execute("DELETE FROM accounts WHERE user_id = ?", (str(user_id).strip(),))
+
+    def clear_accounts(self):
+        with self._connect() as conn:
+            conn.execute("DELETE FROM accounts")
 
     def update_account_limit(self, user_id, penalty_status, expiry_date, checked_at=None):
         uid = str(user_id).strip()

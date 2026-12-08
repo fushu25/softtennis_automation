@@ -33,6 +33,7 @@ SETTINGS_DEFAULTS = {
     "default_target_ym": "",
     "github_repo": GITHUB_REPO,
     "github_token": "",
+    "roster_sheet_id": "1GZSXCS6TYkfvarsYJoHVhCnqmgbffmKGxTWelqh4pFI",
     "sheets_credentials": str(DEFAULT_SHEETS_CREDENTIALS),
     "sheets_input_id": DEFAULT_SHEETS_INPUT_ID,
     "sheets_input_range": DEFAULT_SHEETS_INPUT_RANGE,

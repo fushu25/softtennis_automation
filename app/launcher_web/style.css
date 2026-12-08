@@ -659,7 +659,7 @@ footer {
 }
 
 .hidden {
-  display: none;
+  display: none !important;
 }
 
 .settings-grid {
@@ -860,6 +860,12 @@ footer {
 
 .input-month {
   width: 142px;
+  text-align: center;
+}
+
+.select-ym {
+  width: auto;
+  min-width: 82px;
   text-align: center;
 }
 

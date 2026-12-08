@@ -67,18 +67,19 @@ def calculate_required_votes(
             "recommended_votes": 0,
         }
 
+    floor = max(desired, minimum)
     if other_votes is None:
         return {
             "raw_votes": None,
-            "base_votes": minimum,
-            "recommended_votes": minimum + buffer_votes,
+            "base_votes": floor,
+            "recommended_votes": floor + buffer_votes,
         }
 
     others = max(0, int(other_votes))
     denom = total - desired
     raw = float(others) if denom <= 0 else (float(others) * float(desired)) / float(denom)
     ceil_votes = math.ceil(raw)
-    base_votes = max(ceil_votes, minimum)
+    base_votes = max(ceil_votes, floor)
     return {
         "raw_votes": round(raw, 2),
         "base_votes": base_votes,
@@ -90,7 +91,7 @@ def is_account_eligible(account, reference_date=None):
     if not int(account.get("active", 1) or 0):
         return False, "無効"
     penalty = str(account.get("penalty_status", "") or "").strip()
-    if "一時停止" in penalty or penalty == "ログイン不可":
+    if "一時停止" in penalty or penalty == "ログイン不可" or "無効" in penalty:
         return False, penalty
     expiry_raw = str(account.get("expiry_date", "") or "").strip()
     if expiry_raw:
@@ -137,8 +138,8 @@ def evaluate_plan(plan, days, parks_by_code, accounts, reference_date=None):
     for day in days:
         c17 = int(day.get("desired_courts_17", 0) or 0)
         c19 = int(day.get("desired_courts_19", 0) or 0)
-        m17 = int(day.get("min_votes_17", 0) or 0)
-        m19 = int(day.get("min_votes_19", 0) or 0)
+        m17 = 0
+        m19 = 0
         park_code = str(day.get("selected_park_code", "sarue") or "sarue")
         selected_park = parks_by_code.get(park_code, sarue)
 

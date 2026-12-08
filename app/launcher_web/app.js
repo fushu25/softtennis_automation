@@ -33,7 +33,10 @@ const workersError = qs('workers-error');
 const stopBtn = qs('stop-btn');
 const forceStopBtn = qs('force-stop-btn');
 const diagBtn = qs('diag-btn');
-const targetYmInput = qs('target-ym-input');
+const targetYearSelect = qs('target-year-select');
+const targetMonthSelect = qs('target-month-select');
+const monthPrevBtn = qs('month-prev-btn');
+const monthNextBtn = qs('month-next-btn');
 
 function escapeHtml(text) {
   return String(text || '')
@@ -357,7 +360,6 @@ function renderPlanTable(detail) {
   thead.innerHTML = isNight
     ? `<tr>
         <th>日付</th>
-        <th>種別</th>
         <th>使用公園</th>
         <th>夕方確定<br/>(17 / 19)</th>
         <th>猿江 最新申込数<br/>(17 / 19)</th>
@@ -368,7 +370,6 @@ function renderPlanTable(detail) {
       </tr>`
     : `<tr>
         <th>日付</th>
-        <th>種別</th>
         <th>希望面数<br/>(17 / 19)</th>
         <th>猿江 申込→必要<br/>(17-19)</th>
         <th>猿江 申込→必要<br/>(19-21)</th>
@@ -380,7 +381,7 @@ function renderPlanTable(detail) {
       </tr>`;
 
   if (!evaluation.days.length) {
-    tbody.innerHTML = `<tr><td colspan="10" style="text-align:center;color:var(--muted);padding:24px;">練習日がまだありません。上の「練習日を追加」から登録してください。</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:24px;">練習日がまだありません。上の「練習日を追加」または「+ 水・金を一括追加」から登録してください。</td></tr>`;
     return;
   }
 
@@ -402,7 +403,6 @@ function renderPlanTable(detail) {
         const warn19 = nt19.negative_warning ? '<span class="status-pill danger">過剰</span>' : '';
         return `<tr data-play-date="${escapeHtml(d.play_date)}">
           <td class="cell-num">${escapeHtml(d.play_date)}</td>
-          <td>${escapeHtml(d.day_type)}</td>
           <td><select class="input input-md plan-day-park">${parkOptionsHtml(d.selected_park_code)}</select></td>
           <td class="cell-num">${d.evening_votes_17} / ${d.evening_votes_19}</td>
           <td class="cell-num">${fmtVal(d.night_sarue_17)} / ${fmtVal(d.night_sarue_19)}</td>
@@ -418,7 +418,6 @@ function renderPlanTable(detail) {
       const ec = d.evening_calc;
       return `<tr data-play-date="${escapeHtml(d.play_date)}">
         <td class="cell-num">${escapeHtml(d.play_date)}</td>
-        <td>${escapeHtml(d.day_type)}</td>
         <td>
           <input class="input input-xs plan-day-c17" type="number" min="0" max="8" value="${d.desired_courts_17}" />
           <input class="input input-xs plan-day-c19" type="number" min="0" max="8" value="${d.desired_courts_19}" />
@@ -847,6 +846,62 @@ async function openHelp(topicTitle) {
   showModal('help-modal');
 }
 
+function syncDayAddDateBounds(ym) {
+  const dateInput = qs('day-add-date');
+  if (!dateInput || !ym || !/^\d{4}-\d{2}$/.test(ym)) return;
+  const [yearStr, monthStr] = ym.split('-');
+  const y = Number(yearStr);
+  const m = Number(monthStr);
+  const lastDay = String(new Date(y, m, 0).getDate()).padStart(2, '0');
+  const minStr = `${yearStr}-${monthStr}-01`;
+  const maxStr = `${yearStr}-${monthStr}-${lastDay}`;
+  dateInput.min = minStr;
+  dateInput.max = maxStr;
+  if (!dateInput.value || !dateInput.value.startsWith(`${yearStr}-${monthStr}-`)) {
+    dateInput.value = minStr;
+  }
+}
+
+function populateYearMonthControls(ym) {
+  if (!targetYearSelect || !targetMonthSelect) return;
+  const match = /^(\d{4})-(\d{2})$/.exec(ym || '');
+  const now = new Date();
+  const y = match ? Number(match[1]) : now.getFullYear();
+  const m = match ? match[2] : String(now.getMonth() + 1).padStart(2, '0');
+
+  const years = new Set([now.getFullYear() - 1, now.getFullYear(), now.getFullYear() + 1, now.getFullYear() + 2, y]);
+  const sortedYears = Array.from(years).sort((a, b) => a - b);
+  targetYearSelect.innerHTML = sortedYears
+    .map((yr) => `<option value="${yr}">${yr}年</option>`)
+    .join('');
+  targetYearSelect.value = String(y);
+
+  targetMonthSelect.innerHTML = Array.from({ length: 12 }, (_, i) => {
+    const mm = String(i + 1).padStart(2, '0');
+    return `<option value="${mm}">${i + 1}月</option>`;
+  }).join('');
+  targetMonthSelect.value = m;
+
+  syncDayAddDateBounds(`${y}-${m}`);
+}
+
+async function applyTargetYm(newYm) {
+  const res = await window.pywebview.api.set_target_ym(newYm);
+  if (res && res.ok) {
+    state.targetYm = res.targetYm;
+    populateYearMonthControls(state.targetYm);
+    switchTab(state.activeTab);
+  }
+}
+
+async function shiftTargetMonth(delta) {
+  const match = /^(\d{4})-(\d{2})$/.exec(state.targetYm || '');
+  if (!match) return;
+  const d = new Date(Number(match[1]), Number(match[2]) - 1 + delta, 1);
+  const nextYm = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  await applyTargetYm(nextYm);
+}
+
 async function init() {
   const tools = await window.pywebview.api.get_tools();
   state.tools = tools;
@@ -885,8 +940,8 @@ async function init() {
 
   const initial = await window.pywebview.api.get_initial_state();
   state.targetYm = initial.targetYm || '';
-  if (targetYmInput) targetYmInput.value = state.targetYm;
-  qs('app-version-badge').textContent = `v${initial.version || '2.0.0'}`;
+  populateYearMonthControls(state.targetYm);
+  qs('app-version-badge').textContent = `v${initial.version || '2.0.1'}`;
   workersInput.value = initial.workers || 3;
   setStatus({ text: initial.statusText || '待機中', state: initial.statusState || 'idle' });
   setProgress({ countsText: initial.progressText || '完了件数: 0 / 0', percent: initial.progressPercent || 0 });
@@ -906,15 +961,16 @@ qsa('.tab-btn').forEach((btn) => {
   btn.addEventListener('click', () => switchTab(btn.dataset.tab));
 });
 
-if (targetYmInput) {
-  targetYmInput.addEventListener('change', async () => {
-    const res = await window.pywebview.api.set_target_ym(targetYmInput.value);
-    if (res && res.ok) {
-      state.targetYm = res.targetYm;
-      switchTab(state.activeTab);
-    }
-  });
-}
+const handleYearMonthDropdownChange = () => {
+  if (!targetYearSelect || !targetMonthSelect) return;
+  const nextYm = `${targetYearSelect.value}-${targetMonthSelect.value}`;
+  applyTargetYm(nextYm);
+};
+
+if (targetYearSelect) targetYearSelect.addEventListener('change', handleYearMonthDropdownChange);
+if (targetMonthSelect) targetMonthSelect.addEventListener('change', handleYearMonthDropdownChange);
+if (monthPrevBtn) monthPrevBtn.addEventListener('click', () => shiftTargetMonth(-1));
+if (monthNextBtn) monthNextBtn.addEventListener('click', () => shiftTargetMonth(1));
 
 // Tab 1 events
 qsa('#plan-phase-toggle [data-plan-phase]').forEach((btn) => {
@@ -947,15 +1003,25 @@ qs('day-add-btn').addEventListener('click', async () => {
   }
   const res = await window.pywebview.api.upsert_plan_day(state.targetYm, {
     play_date: playDate,
-    day_type: qs('day-add-type').value,
     desired_courts_17: Number(qs('day-add-c17').value || 0),
     desired_courts_19: Number(qs('day-add-c19').value || 0),
-    min_votes_17: Number(qs('day-add-m17').value || 0),
-    min_votes_19: Number(qs('day-add-m19').value || 0),
     selected_park_code: qs('day-add-park').value || 'sarue',
   });
   if (!res.ok) {
     await showAlert('エラー', res.message || '追加に失敗しました。');
+    return;
+  }
+  await loadPlanDetail();
+});
+
+qs('day-add-wed-fri-btn').addEventListener('click', async () => {
+  const res = await window.pywebview.api.add_plan_days_by_weekdays(state.targetYm, [2, 4], {
+    desired_courts_17: Number(qs('day-add-c17').value || 0),
+    desired_courts_19: Number(qs('day-add-c19').value || 0),
+    selected_park_code: qs('day-add-park').value || 'sarue',
+  });
+  if (!res.ok) {
+    await showAlert('エラー', res.message || '一括追加に失敗しました。');
     return;
   }
   await loadPlanDetail();
@@ -1127,16 +1193,29 @@ qs('acc-import-xlsx-btn').addEventListener('click', async () => {
 });
 
 qs('acc-import-sheets-btn').addEventListener('click', async () => {
-  const ok = await showConfirm('Googleシートから移行', [
-    '現在設定されているサービスアカウントJSONと入力シートからアカウントを取り込みますか？',
-  ]);
-  if (!ok) return;
-  const res = await window.pywebview.api.import_from_google_sheets();
+  const settings = await window.pywebview.api.get_settings();
+  qs('roster-sheet-url').value = settings.roster_sheet_id || '';
+  qs('roster-tab-name').value = '';
+  qs('roster-replace-check').checked = true;
+  showModal('roster-import-modal');
+});
+
+qs('roster-import-cancel').addEventListener('click', () => hideModal('roster-import-modal'));
+qs('roster-import-ok').addEventListener('click', async () => {
+  const sheetUrl = qs('roster-sheet-url').value;
+  const tabName = qs('roster-tab-name').value;
+  const replaceExisting = qs('roster-replace-check').checked;
+  hideModal('roster-import-modal');
+  const res = await window.pywebview.api.import_from_roster_sheet(sheetUrl, tabName, replaceExisting);
   if (res.ok) {
-    await showAlert('移行完了', `${res.imported}件のアカウントをローカルDBへ取り込みました。`);
+    await showAlert(
+      '名簿シート取込完了',
+      `タブ「${res.tab_name}」から ${res.imported} 件のアカウントを取り込みました。`
+    );
     await loadAccounts();
+    await loadPlanDetail();
   } else {
-    await showAlert('移行エラー', res.message || '移行に失敗しました。');
+    await showAlert('名簿シート取込エラー', res.message || '取込に失敗しました。');
   }
 });
 
