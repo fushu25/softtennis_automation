@@ -69,9 +69,10 @@ coll = COLLECT(
     upx_exclude=[],
     name='抽選ツール',
 )
-app = BUNDLE(
-    coll,
-    name='抽選ツール.app',
-    icon=None,
-    bundle_identifier=None,
-)
+if sys.platform == 'darwin':
+    app = BUNDLE(
+        coll,
+        name='抽選ツール.app',
+        icon=None,
+        bundle_identifier=None,
+    )

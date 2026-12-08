@@ -65,12 +65,18 @@ jobs:
         run: python app/scripts/check_project.py
 
       - name: Build Windows exe
-        shell: powershell
+        shell: pwsh
         run: |
-          powershell -ExecutionPolicy Bypass -File packaging/build_windows.ps1
-          $p = Start-Process -FilePath ".\artifacts\dist\抽選ツール\抽選ツール.exe" -ArgumentList "--run-tool", "tools/存在しない.py" -Wait -PassThru
-          if ($p.ExitCode -ne 2) { Write-Error "Unexpected exit code: $($p.ExitCode)"; exit 1 }
-          Compress-Archive -Path artifacts/dist/抽選ツール/* -DestinationPath chussen-tool-windows.zip -Force
+          pwsh -File packaging/build_windows.ps1
+          python -c "
+          import shutil, subprocess, sys
+          from pathlib import Path
+          exe = Path('artifacts/dist/抽選ツール/抽選ツール.exe')
+          assert exe.exists(), f'Missing exe: {exe}'
+          res = subprocess.run([str(exe), '--run-tool', 'tools/存在しない.py'], capture_output=True)
+          assert res.returncode == 2, f'Unexpected exit code: {res.returncode}'
+          shutil.make_archive('chussen-tool-windows', 'zip', 'artifacts/dist/抽選ツール')
+          "
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
