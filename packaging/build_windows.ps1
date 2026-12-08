@@ -4,9 +4,17 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RootDir = Resolve-Path (Join-Path $ScriptDir "..")
 Set-Location $RootDir
 
-py -3 -m pip install --upgrade pip
+if (Get-Command python -ErrorAction SilentlyContinue) {
+  $PyCmd = "python"
+  $PyBaseArgs = @()
+} else {
+  $PyCmd = "py"
+  $PyBaseArgs = @("-3")
+}
+
+& $PyCmd @PyBaseArgs -m pip install --upgrade pip
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-py -3 -m pip install pyinstaller pywebview selenium beautifulsoup4 google-api-python-client google-auth
+& $PyCmd @PyBaseArgs -m pip install pyinstaller pywebview selenium beautifulsoup4 google-api-python-client google-auth
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $args = @(
@@ -14,6 +22,7 @@ $args = @(
   "-y",
   "--name", "抽選ツール",
   "--collect-submodules", "core",
+  "--collect-submodules", "launcher_core",
   "--collect-submodules", "selenium",
   "--collect-submodules", "bs4",
   "--collect-submodules", "googleapiclient",
@@ -38,7 +47,7 @@ Get-ChildItem app/tools -Filter *.py | Sort-Object Name | ForEach-Object {
 
 $args += "app/launcher.py"
 
-py -3 -m PyInstaller @args
+& $PyCmd @PyBaseArgs -m PyInstaller @args
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "Build complete. Output: artifacts\dist\抽選ツール\抽選ツール.exe"

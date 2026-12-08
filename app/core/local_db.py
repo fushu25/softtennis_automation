@@ -4,7 +4,7 @@ import json
 import os
 import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -230,8 +230,8 @@ class LocalDatabase:
         dest = Path(dest_path)
         dest.parent.mkdir(parents=True, exist_ok=True)
         with self._lock:
-            with sqlite3.connect(str(self.db_path), timeout=30.0) as src_conn:
-                with sqlite3.connect(str(dest), timeout=30.0) as dst_conn:
+            with closing(sqlite3.connect(str(self.db_path), timeout=30.0)) as src_conn:
+                with closing(sqlite3.connect(str(dest), timeout=30.0)) as dst_conn:
                     src_conn.backup(dst_conn)
         return dest
 
@@ -239,7 +239,7 @@ class LocalDatabase:
         src = Path(src_path)
         if not src.exists():
             raise FileNotFoundError(f"バックアップファイルが見つかりません: {src}")
-        with sqlite3.connect(str(src), timeout=30.0) as check_conn:
+        with closing(sqlite3.connect(str(src), timeout=30.0)) as check_conn:
             tables = {
                 r[0]
                 for r in check_conn.execute(
@@ -251,8 +251,8 @@ class LocalDatabase:
                 raise ValueError("復元対象のファイルに必要なテーブルが含まれていません。")
         with self._lock:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
-            with sqlite3.connect(str(src), timeout=30.0) as src_conn:
-                with sqlite3.connect(str(self.db_path), timeout=30.0) as dst_conn:
+            with closing(sqlite3.connect(str(src), timeout=30.0)) as src_conn:
+                with closing(sqlite3.connect(str(self.db_path), timeout=30.0)) as dst_conn:
                     src_conn.backup(dst_conn)
         self.init_schema()
 

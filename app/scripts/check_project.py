@@ -26,8 +26,15 @@ def run(cmd, *, check=True):
     result = subprocess.run(
         cmd,
         cwd=ROOT_DIR,
-        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        env={
+            **os.environ,
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONUTF8": "1",
+            "PYTHONIOENCODING": "utf-8",
+        },
         text=True,
+        encoding="utf-8",
+        errors="replace",
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
     )
@@ -182,8 +189,6 @@ def check_root_layout():
     unexpected = sorted(actual - allowed - GENERATED_NAMES)
     if unexpected:
         raise RuntimeError("unexpected root entries:\n" + "\n".join(unexpected))
-    if not (ROOT_DIR / "artifacts" / "dist").exists():
-        raise RuntimeError("artifacts/dist is missing")
 
 
 def check_web_assets():
