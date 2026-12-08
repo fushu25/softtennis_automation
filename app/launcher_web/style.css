@@ -1228,6 +1228,170 @@ footer {
   gap: var(--space-1);
 }
 
+.plan-table th .th-sub {
+  display: block;
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 500;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.plan-table tr.day-end td,
+.plan-table tr.day-start td[rowspan="2"] {
+  border-bottom: 2px solid var(--line-strong);
+}
+
+.plan-table tr.is-zero-slot td:not([rowspan="2"]) {
+  opacity: 0.5;
+}
+
+.plan-date-cell {
+  vertical-align: middle;
+}
+
+.plan-date-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plan-date-md {
+  font-family: var(--mono);
+  font-size: calc(14px * var(--font-scale));
+  font-weight: 700;
+  color: var(--text);
+}
+
+.weekday-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: calc(11px * var(--font-scale));
+  font-weight: 700;
+}
+
+.weekday-pill.wd-week {
+  background: rgba(241, 239, 232, 0.08);
+  color: var(--muted);
+}
+
+.weekday-pill.wd-sat {
+  background: rgba(126, 174, 219, 0.16);
+  color: #8cc2f2;
+}
+
+.weekday-pill.wd-sun {
+  background: rgba(216, 137, 127, 0.16);
+  color: var(--danger);
+}
+
+.slot-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  font-family: var(--mono);
+  font-size: calc(11px * var(--font-scale));
+  font-weight: 650;
+}
+
+.slot-badge.is-evening {
+  background: rgba(217, 184, 101, 0.15);
+  color: #e4c77b;
+}
+
+.slot-badge.is-night {
+  background: rgba(138, 166, 214, 0.16);
+  color: #a9c3ef;
+}
+
+.input-unit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.unit-text {
+  font-size: calc(11px * var(--font-scale));
+  color: var(--muted);
+}
+
+.rec-hint {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(217, 184, 101, 0.16);
+  color: var(--warning);
+  font-size: calc(10px * var(--font-scale));
+  font-family: var(--mono);
+  font-weight: 650;
+}
+
+.plan-park-cell {
+  cursor: pointer;
+  transition: background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.plan-park-cell:hover {
+  background: rgba(179, 199, 163, 0.08);
+}
+
+.plan-park-cell.is-selected-park {
+  background: rgba(179, 199, 163, 0.13);
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+
+.vote-flow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+}
+
+.vote-other {
+  font-size: calc(11px * var(--font-scale));
+  color: var(--muted);
+}
+
+.vote-arrow {
+  color: var(--muted);
+}
+
+.vote-rec {
+  color: var(--text);
+  font-weight: 750;
+}
+
+.plan-park-cell.is-selected-park .vote-rec {
+  color: var(--primary-dark);
+}
+
+.vote-none {
+  font-size: calc(11px * var(--font-scale));
+  color: var(--muted);
+}
+
+.is-selected-inline {
+  color: var(--primary-dark);
+  font-weight: 750;
+}
+
+.park-compare-hint {
+  font-size: calc(10px * var(--font-scale));
+  color: var(--primary-dark);
+  margin-top: 4px;
+}
+
+.plan-table tfoot td {
+  background: #171917;
+  font-weight: 700;
+  border-top: 1px solid var(--line-strong);
+  border-bottom: 0;
+  color: var(--text);
+}
+
 @media (max-width: 1020px) {
   .split-alloc,
   .settings-split {

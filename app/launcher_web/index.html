@@ -12,7 +12,7 @@
       <div class="header-brand">
         <div class="title-row">
           <h1>抽選ツール ランチャー</h1>
-          <span id="app-version-badge" class="badge">v2.0.2</span>
+          <span id="app-version-badge" class="badge">v2.0.3</span>
         </div>
         <p>計画・申込数取得・票数計算・自動割り振り・抽選実行・結果確認をアプリ内で完結できます。</p>
       </div>
@@ -81,12 +81,13 @@
       <div class="card table-card">
         <div class="section-heading">
           <h2 class="section-title" id="plan-table-title">練習日・必要票数一覧（夕方計画）</h2>
-          <span class="section-note">必要票数 = MAX(希望面数, ROUNDUP(他団体票数 × 希望面数 / (総面数 − 希望面数))) + 上乗せ票</span>
+          <span class="section-note" title="計算式: MAX(希望面数, ROUNDUP(他団体票数 × 希望面数 / (総面数 − 希望面数))) + 上乗せ票">各日の17-19時・19-21時ごとに必要票数を自動計算します。ハイライト表示が現在選択中の公園です（公園セルをクリックして切替可）。</span>
         </div>
         <div class="table-wrap">
-          <table class="data-table" id="plan-days-table">
+          <table class="data-table plan-table" id="plan-days-table">
             <thead id="plan-days-thead"></thead>
             <tbody id="plan-days-tbody"></tbody>
+            <tfoot id="plan-days-tfoot"></tfoot>
           </table>
         </div>
       </div>

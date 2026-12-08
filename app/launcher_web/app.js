@@ -339,10 +339,27 @@ function renderPlanKPIs(ev) {
   `;
 }
 
+function formatPlanDateBadge(playDate) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(playDate || '').trim());
+  if (!m) {
+    return { md: String(playDate || ''), weekday: '', weekdayClass: 'wd-week' };
+  }
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const names = ['日', '月', '火', '水', '木', '金', '土'];
+  const wdIdx = d.getDay();
+  const weekdayClass = wdIdx === 6 ? 'wd-sat' : wdIdx === 0 ? 'wd-sun' : 'wd-week';
+  return {
+    md: `${Number(m[2])}/${Number(m[3])}`,
+    weekday: names[wdIdx] || '',
+    weekdayClass,
+  };
+}
+
 function renderPlanTable(detail) {
   const { parks, evaluation } = detail;
   const thead = qs('plan-days-thead');
   const tbody = qs('plan-days-tbody');
+  const tfoot = qs('plan-days-tfoot');
   const isNight = state.planPhase === 'night';
   qs('plan-table-title').textContent = isNight
     ? '練習日・必要票数一覧（夜の最終調整：他団体票 = 最新申込数 − 夕方確定票）'
@@ -359,29 +376,29 @@ function renderPlanTable(detail) {
 
   thead.innerHTML = isNight
     ? `<tr>
-        <th>日付</th>
-        <th>使用公園</th>
-        <th>夕方確定<br/>(17 / 19)</th>
-        <th>猿江 最新申込数<br/>(17 / 19)</th>
-        <th>光 最新申込数<br/>(17 / 19)</th>
-        <th>選択公園 追加推奨<br/>(17 / 19)</th>
-        <th>夜追加確定<br/>(17 / 19)</th>
+        <th>練習日</th>
+        <th>時間帯</th>
+        <th>使う公園</th>
+        <th>夕方に入れた票</th>
+        <th>最新申込数<span class="th-sub">猿江 / 光</span></th>
+        <th>追加の推奨</th>
+        <th>夜に追加する票</th>
         <th>操作</th>
       </tr>`
     : `<tr>
-        <th>日付</th>
-        <th>希望面数<br/>(17 / 19)</th>
-        <th>猿江 申込→必要<br/>(17-19)</th>
-        <th>猿江 申込→必要<br/>(19-21)</th>
-        <th>光 申込→必要<br/>(17-19)</th>
-        <th>光 申込→必要<br/>(19-21)</th>
-        <th>使用公園</th>
-        <th>夕方確定票数<br/>(17 / 19)</th>
+        <th>練習日</th>
+        <th>時間帯</th>
+        <th>希望面数</th>
+        <th>猿江<span class="th-sub">他申込 → 必要</span></th>
+        <th>光<span class="th-sub">他申込 → 必要</span></th>
+        <th>使う公園</th>
+        <th>投票する票数<span class="th-sub">夕方確定</span></th>
         <th>操作</th>
       </tr>`;
 
   if (!evaluation.days.length) {
-    tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:24px;">練習日がまだありません。上の「練習日を追加」または「+ 水・金を一括追加」から登録してください。</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:24px;">練習日がまだありません。上の「練習日を追加」または「+ 水・金を一括追加」から登録してください。</td></tr>`;
+    if (tfoot) tfoot.innerHTML = '';
     return;
   }
 
@@ -394,47 +411,158 @@ function renderPlanTable(detail) {
       )
       .join('');
 
+  const parkCellHtml = (parkCode, selectedCode, otherCount, recObj, desired) => {
+    const isSelected = selectedCode === parkCode;
+    const parkLabel = parkCode === 'sarue' ? '猿江' : '光';
+    const selectedCls = isSelected ? ' is-selected-park' : '';
+    let inner;
+    if (Number(desired || 0) <= 0) {
+      inner = '<span class="vote-none">希望なし</span>';
+    } else {
+      const otherText = otherCount === null || otherCount === undefined ? '未取得' : `他 ${otherCount}`;
+      inner = `<div class="vote-flow"><span class="vote-other">${otherText}</span><span class="vote-arrow">→</span><strong class="vote-rec">${recObj.recommended_votes}票</strong></div>`;
+    }
+    return `<td class="plan-park-cell${selectedCls}" data-park-code="${parkCode}" title="クリックで「${parkLabel}」を選択">${inner}</td>`;
+  };
+
+  const voteInputWithHintHtml = (cls, val, desired, recVotes) => {
+    const numVal = Number(val || 0);
+    const showHint = Number(desired || 0) > 0 && numVal !== Number(recVotes || 0);
+    const hint = showHint ? `<span class="rec-hint">推奨 ${recVotes}</span>` : '';
+    return `<div class="input-unit"><input class="input input-xs ${cls}" type="number" min="0" value="${numVal}" /><span class="unit-text">票</span>${hint}</div>`;
+  };
+
+  let totalCourts = 0;
+  let sarueRecSum = 0;
+  let hikariRecSum = 0;
+  let evVotesSum = 0;
+  let recExtraSum = 0;
+  let nightExtraSum = 0;
+
   tbody.innerHTML = evaluation.days
     .map((d) => {
+      const wd = formatPlanDateBadge(d.play_date);
+      const dateCell = `<td rowspan="2" class="plan-date-cell" title="${escapeHtml(d.play_date)}">
+        <div class="plan-date-wrap">
+          <span class="plan-date-md">${escapeHtml(wd.md)}</span>
+          ${wd.weekday ? `<span class="weekday-pill ${wd.weekdayClass}">${wd.weekday}</span>` : ''}
+        </div>
+      </td>`;
+      const delCell = `<td rowspan="2"><button class="btn btn-danger btn-sm plan-day-del">削除</button></td>`;
+      const c17 = Number(d.desired_courts_17 || 0);
+      const c19 = Number(d.desired_courts_19 || 0);
+      const e17 = Number(d.evening_votes_17 || 0);
+      const e19 = Number(d.evening_votes_19 || 0);
+      evVotesSum += e17 + e19;
+
       if (isNight) {
         const nt17 = d.night_calc.selected_17;
         const nt19 = d.night_calc.selected_19;
-        const warn17 = nt17.negative_warning ? '<span class="status-pill danger">過剰</span>' : '';
-        const warn19 = nt19.negative_warning ? '<span class="status-pill danger">過剰</span>' : '';
-        return `<tr data-play-date="${escapeHtml(d.play_date)}">
-          <td class="cell-num">${escapeHtml(d.play_date)}</td>
-          <td><select class="input input-md plan-day-park">${parkOptionsHtml(d.selected_park_code)}</select></td>
-          <td class="cell-num">${d.evening_votes_17} / ${d.evening_votes_19}</td>
-          <td class="cell-num">${fmtVal(d.night_sarue_17)} / ${fmtVal(d.night_sarue_19)}</td>
-          <td class="cell-num">${fmtVal(d.night_hikari_17)} / ${fmtVal(d.night_hikari_19)}</td>
-          <td class="cell-num">${nt17.recommended_extra} ${warn17} / ${nt19.recommended_extra} ${warn19}</td>
-          <td>
-            <input class="input input-xs plan-day-n17" type="number" min="0" value="${d.night_extra_votes_17}" />
-            <input class="input input-xs plan-day-n19" type="number" min="0" value="${d.night_extra_votes_19}" />
-          </td>
-          <td><button class="btn btn-danger btn-sm plan-day-del">削除</button></td>
-        </tr>`;
+        recExtraSum += Number(nt17.recommended_extra || 0) + Number(nt19.recommended_extra || 0);
+        nightExtraSum += Number(d.night_extra_votes_17 || 0) + Number(d.night_extra_votes_19 || 0);
+        const warn17 = nt17.negative_warning ? ' <span class="status-pill danger">過剰</span>' : '';
+        const warn19 = nt19.negative_warning ? ' <span class="status-pill danger">過剰</span>' : '';
+        const sarueCls = d.selected_park_code === 'sarue' ? 'is-selected-inline' : '';
+        const hikariCls = d.selected_park_code === 'hikari' ? 'is-selected-inline' : '';
+        const zero17 = c17 === 0 && e17 === 0 ? ' is-zero-slot' : '';
+        const zero19 = c19 === 0 && e19 === 0 ? ' is-zero-slot' : '';
+
+        return `
+          <tr class="day-start${zero17}" data-play-date="${escapeHtml(d.play_date)}">
+            ${dateCell}
+            <td><span class="slot-badge is-evening">17:00-19:00</span></td>
+            <td rowspan="2"><select class="input input-md plan-day-park">${parkOptionsHtml(d.selected_park_code)}</select></td>
+            <td class="cell-num"><strong>${e17}</strong> 票</td>
+            <td class="cell-num"><span class="${sarueCls}">猿江 ${fmtVal(d.night_sarue_17)}</span> / <span class="${hikariCls}">光 ${fmtVal(d.night_hikari_17)}</span></td>
+            <td class="cell-num"><strong>+${nt17.recommended_extra}票</strong>${warn17}</td>
+            <td><div class="input-unit"><input class="input input-xs plan-day-n17" type="number" min="0" value="${d.night_extra_votes_17}" /><span class="unit-text">票</span></div></td>
+            ${delCell}
+          </tr>
+          <tr class="day-end${zero19}" data-play-date="${escapeHtml(d.play_date)}">
+            <td><span class="slot-badge is-night">19:00-21:00</span></td>
+            <td class="cell-num"><strong>${e19}</strong> 票</td>
+            <td class="cell-num"><span class="${sarueCls}">猿江 ${fmtVal(d.night_sarue_19)}</span> / <span class="${hikariCls}">光 ${fmtVal(d.night_hikari_19)}</span></td>
+            <td class="cell-num"><strong>+${nt19.recommended_extra}票</strong>${warn19}</td>
+            <td><div class="input-unit"><input class="input input-xs plan-day-n19" type="number" min="0" value="${d.night_extra_votes_19}" /><span class="unit-text">票</span></div></td>
+          </tr>
+        `;
       }
+
       const ec = d.evening_calc;
-      return `<tr data-play-date="${escapeHtml(d.play_date)}">
-        <td class="cell-num">${escapeHtml(d.play_date)}</td>
-        <td>
-          <input class="input input-xs plan-day-c17" type="number" min="0" max="8" value="${d.desired_courts_17}" />
-          <input class="input input-xs plan-day-c19" type="number" min="0" max="8" value="${d.desired_courts_19}" />
-        </td>
-        <td class="cell-num">${fmtVal(d.evening_sarue_17)} → <strong>${ec.sarue_17.recommended_votes}</strong></td>
-        <td class="cell-num">${fmtVal(d.evening_sarue_19)} → <strong>${ec.sarue_19.recommended_votes}</strong></td>
-        <td class="cell-num">${fmtVal(d.evening_hikari_17)} → <strong>${ec.hikari_17.recommended_votes}</strong></td>
-        <td class="cell-num">${fmtVal(d.evening_hikari_19)} → <strong>${ec.hikari_19.recommended_votes}</strong></td>
-        <td><select class="input input-md plan-day-park">${parkOptionsHtml(d.selected_park_code)}</select></td>
-        <td>
-          <input class="input input-xs plan-day-e17" type="number" min="0" value="${d.evening_votes_17}" />
-          <input class="input input-xs plan-day-e19" type="number" min="0" value="${d.evening_votes_19}" />
-        </td>
-        <td><button class="btn btn-danger btn-sm plan-day-del">削除</button></td>
-      </tr>`;
+      totalCourts += c17 + c19;
+      sarueRecSum += Number(ec.sarue_17.recommended_votes || 0) + Number(ec.sarue_19.recommended_votes || 0);
+      hikariRecSum += Number(ec.hikari_17.recommended_votes || 0) + Number(ec.hikari_19.recommended_votes || 0);
+
+      let comparedSlots = 0;
+      let cmpSarue = 0;
+      let cmpHikari = 0;
+      if (c17 > 0 && d.evening_sarue_17 != null && d.evening_hikari_17 != null) {
+        comparedSlots += 1;
+        cmpSarue += Number(ec.sarue_17.recommended_votes || 0);
+        cmpHikari += Number(ec.hikari_17.recommended_votes || 0);
+      }
+      if (c19 > 0 && d.evening_sarue_19 != null && d.evening_hikari_19 != null) {
+        comparedSlots += 1;
+        cmpSarue += Number(ec.sarue_19.recommended_votes || 0);
+        cmpHikari += Number(ec.hikari_19.recommended_votes || 0);
+      }
+      let compareHintHtml = '';
+      if (comparedSlots > 0) {
+        const diff = cmpSarue - cmpHikari;
+        const msg = diff < 0 ? `猿江が ${Math.abs(diff)}票少ない` : diff > 0 ? `光が ${diff}票少ない` : '必要票は同数';
+        compareHintHtml = `<div class="park-compare-hint">${msg}</div>`;
+      }
+
+      const selRec17 = ec.selected_17 ? ec.selected_17.recommended_votes : 0;
+      const selRec19 = ec.selected_19 ? ec.selected_19.recommended_votes : 0;
+      const zero17 = c17 === 0 ? ' is-zero-slot' : '';
+      const zero19 = c19 === 0 ? ' is-zero-slot' : '';
+
+      return `
+        <tr class="day-start${zero17}" data-play-date="${escapeHtml(d.play_date)}">
+          ${dateCell}
+          <td><span class="slot-badge is-evening">17:00-19:00</span></td>
+          <td><div class="input-unit"><input class="input input-xs plan-day-c17" type="number" min="0" max="8" value="${c17}" /><span class="unit-text">面</span></div></td>
+          ${parkCellHtml('sarue', d.selected_park_code, d.evening_sarue_17, ec.sarue_17, c17)}
+          ${parkCellHtml('hikari', d.selected_park_code, d.evening_hikari_17, ec.hikari_17, c17)}
+          <td rowspan="2"><select class="input input-md plan-day-park">${parkOptionsHtml(d.selected_park_code)}</select>${compareHintHtml}</td>
+          <td>${voteInputWithHintHtml('plan-day-e17', e17, c17, selRec17)}</td>
+          ${delCell}
+        </tr>
+        <tr class="day-end${zero19}" data-play-date="${escapeHtml(d.play_date)}">
+          <td><span class="slot-badge is-night">19:00-21:00</span></td>
+          <td><div class="input-unit"><input class="input input-xs plan-day-c19" type="number" min="0" max="8" value="${c19}" /><span class="unit-text">面</span></div></td>
+          ${parkCellHtml('sarue', d.selected_park_code, d.evening_sarue_19, ec.sarue_19, c19)}
+          ${parkCellHtml('hikari', d.selected_park_code, d.evening_hikari_19, ec.hikari_19, c19)}
+          <td>${voteInputWithHintHtml('plan-day-e19', e19, c19, selRec19)}</td>
+        </tr>
+      `;
     })
     .join('');
+
+  if (tfoot) {
+    tfoot.innerHTML = isNight
+      ? `<tr>
+          <td>合計 (${evaluation.days.length}日)</td>
+          <td></td>
+          <td></td>
+          <td class="cell-num">計 ${evVotesSum}票</td>
+          <td></td>
+          <td class="cell-num">推奨 +${recExtraSum}票</td>
+          <td class="cell-num">追加計 +${nightExtraSum}票</td>
+          <td></td>
+        </tr>`
+      : `<tr>
+          <td>合計 (${evaluation.days.length}日)</td>
+          <td></td>
+          <td class="cell-num">計 ${totalCourts}面</td>
+          <td class="cell-num">猿江 計 ${sarueRecSum}票</td>
+          <td class="cell-num">光 計 ${hikariRecSum}票</td>
+          <td></td>
+          <td class="cell-num">計 ${evVotesSum}票</td>
+          <td></td>
+        </tr>`;
+  }
 
   tbody.querySelectorAll('tr[data-play-date]').forEach((tr) => {
     const playDate = tr.dataset.playDate;
@@ -454,6 +582,13 @@ function renderPlanTable(detail) {
     bindInput('.plan-day-n19', 'night_extra_votes_19');
     const parkSel = tr.querySelector('.plan-day-park');
     if (parkSel) parkSel.addEventListener('change', () => saveField({ selected_park_code: parkSel.value }));
+    tr.querySelectorAll('.plan-park-cell[data-park-code]').forEach((cell) => {
+      cell.addEventListener('click', () => {
+        if (!cell.classList.contains('is-selected-park')) {
+          saveField({ selected_park_code: cell.dataset.parkCode });
+        }
+      });
+    });
     const delBtn = tr.querySelector('.plan-day-del');
     if (delBtn) {
       delBtn.addEventListener('click', async () => {
@@ -941,7 +1076,7 @@ async function init() {
   const initial = await window.pywebview.api.get_initial_state();
   state.targetYm = initial.targetYm || '';
   populateYearMonthControls(state.targetYm);
-  qs('app-version-badge').textContent = `v${initial.version || '2.0.2'}`;
+  qs('app-version-badge').textContent = `v${initial.version || '2.0.3'}`;
   workersInput.value = initial.workers || 3;
   setStatus({ text: initial.statusText || '待機中', state: initial.statusState || 'idle' });
   setProgress({ countsText: initial.progressText || '完了件数: 0 / 0', percent: initial.progressPercent || 0 });
