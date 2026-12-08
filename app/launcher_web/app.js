@@ -309,7 +309,7 @@ function renderPlanKPIs(ev) {
   if (!grid || !ev) return;
   const remEvClass = ev.remaining_evening_capacity < 0 ? 'is-danger' : 'is-ok';
   const remTotalClass = ev.remaining_total_capacity < 0 ? 'is-danger' : 'is-ok';
-  const limitClass = ev.planned_total_votes > ev.target_vote_limit ? 'is-warn' : '';
+  const totalClass = ev.planned_total_votes > ev.total_capacity ? 'is-danger' : '';
 
   grid.innerHTML = `
     <div class="kpi-card">
@@ -329,8 +329,8 @@ function renderPlanKPIs(ev) {
       <div class="kpi-value ${remEvClass}">${ev.planned_evening_votes} <span class="cell-sub">(残 ${ev.remaining_evening_capacity})</span></div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">総計画票数 / 上限</div>
-      <div class="kpi-value ${limitClass}">${ev.planned_total_votes} / ${ev.target_vote_limit}</div>
+      <div class="kpi-label">総計画票数</div>
+      <div class="kpi-value ${totalClass}">${ev.planned_total_votes} <span class="cell-sub">/ ${ev.total_capacity}票</span></div>
     </div>
     <div class="kpi-card">
       <div class="kpi-label">最終残余票数</div>
@@ -604,7 +604,6 @@ async function loadPlanDetail() {
   if (!detail || !detail.ok) return;
   state.planDetail = detail;
   const plan = detail.plan;
-  qs('plan-vote-limit').value = plan.target_vote_limit;
   qs('plan-night-reserve').value = plan.night_reserve_accounts;
   qs('plan-extra-buffer').value = plan.extra_votes_buffer;
   qs('plan-counts-uid').value = plan.counts_login_user_id || '';
@@ -1076,7 +1075,7 @@ async function init() {
   const initial = await window.pywebview.api.get_initial_state();
   state.targetYm = initial.targetYm || '';
   populateYearMonthControls(state.targetYm);
-  qs('app-version-badge').textContent = `v${initial.version || '2.0.4'}`;
+  qs('app-version-badge').textContent = `v${initial.version || '2.0.5'}`;
   workersInput.value = initial.workers || 3;
   setStatus({ text: initial.statusText || '待機中', state: initial.statusState || 'idle' });
   setProgress({ countsText: initial.progressText || '完了件数: 0 / 0', percent: initial.progressPercent || 0 });
@@ -1120,7 +1119,6 @@ qsa('#plan-phase-toggle [data-plan-phase]').forEach((btn) => {
 
 async function savePlanSettings(showFeedback = false) {
   const res = await window.pywebview.api.update_plan_settings(state.targetYm, {
-    target_vote_limit: Number(qs('plan-vote-limit').value || 250),
     night_reserve_accounts: Number(qs('plan-night-reserve').value || 15),
     extra_votes_buffer: Number(qs('plan-extra-buffer').value || 0),
     counts_login_user_id: qs('plan-counts-uid').value,
