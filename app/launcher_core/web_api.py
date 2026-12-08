@@ -1,12 +1,29 @@
 import json
 import os
+import threading
 
 try:
     import webview
 except Exception:
     webview = None
 
-from .constants import CONFIG_PATH, DEFAULT_WORKERS
+from core.import_export import (
+    export_rows_to_csv,
+    import_accounts_from_csv,
+    import_accounts_from_xlsx,
+    import_from_google_sheets,
+)
+from core.local_db import LocalDatabase, default_target_ym
+from core.planner import (
+    TIME_SLOT_LABELS,
+    auto_allocate_plan,
+    date_to_grid_position,
+    evaluate_plan,
+)
+from tool_registry import TOOL_REGISTRY, get_output_header
+from version import APP_VERSION, GITHUB_REPO
+
+from .constants import CONFIG_PATH, DEFAULT_DB_PATH, DEFAULT_WORKERS
 from .diagnostics import create_diagnostic_report
 from .logging_utils import append_log_file
 from .run_context import (
@@ -22,14 +39,19 @@ from .settings_store import (
     coerce_settings,
     get_settings_recovery_notice,
     load_settings,
+    merge_settings,
     save_settings,
     stringify_default_settings,
     stringify_settings,
-    merge_settings,
     validate_settings,
 )
-from .tool_catalog import TOOL_REGISTRY, build_help_topics
+from .tool_catalog import build_help_topics
 from .tool_process import resource_path
+from .updater import (
+    apply_update_and_restart,
+    check_for_updates as fetch_latest_release,
+    download_and_prepare_update,
+)
 
 
 class WebLauncherAPI:
@@ -51,6 +73,10 @@ class WebLauncherAPI:
         except ValueError:
             workers = DEFAULT_WORKERS
         self.worker_count = max(1, min(10, workers))
+        self.target_ym = (
+            str(self.settings.get("default_target_ym", "") or "").strip()
+            or default_target_ym()
+        )
 
         self.status_text = "待機中"
         self.status_state = "idle"
@@ -62,7 +88,12 @@ class WebLauncherAPI:
             set_status=self.set_status,
             set_progress=self.set_progress,
             set_running=self._controller_set_running,
+            on_finished=self._on_tool_finished,
         )
+
+    def _db(self):
+        db_path = str(self.settings.get("db_path", "") or "").strip() or str(DEFAULT_DB_PATH)
+        return LocalDatabase(db_path)
 
     def set_window(self, window):
         self.window = window
@@ -108,6 +139,12 @@ class WebLauncherAPI:
         self.active_tool = active_tool
         self._emit_running()
 
+    def _on_tool_finished(self, name, filename, return_code):
+        payload = {"name": name, "filename": filename, "returnCode": return_code}
+        self._dispatch_js(
+            f"if (window.launcher.onToolFinished) window.launcher.onToolFinished({json.dumps(payload)});"
+        )
+
     def append_log(self, text):
         if not text:
             return
@@ -133,13 +170,20 @@ class WebLauncherAPI:
     def _get_tool_name(self, filename):
         return get_tool_name(filename)
 
-    def _resolve_run_context(self, filename, counts_mode=None):
+    def _resolve_run_context(self, filename, counts_mode=None, options=None):
+        opts = options if isinstance(options, dict) else {}
+        ym = str(opts.get("target_ym") or self.target_ym or default_target_ym()).strip()
+        alloc_phase = str(opts.get("alloc_phase") or "all").strip()
+        confirm_win_mode = str(opts.get("confirm_win_mode") or "capture").strip()
         return resolve_run_context(
             self.settings,
             filename,
             self.worker_count,
             counts_mode=counts_mode,
             running=self.run_controller.is_running,
+            target_ym=ym,
+            alloc_phase=alloc_phase,
+            confirm_win_mode=confirm_win_mode,
         )
 
     def get_tools(self):
@@ -147,6 +191,7 @@ class WebLauncherAPI:
             {
                 "name": tool["name"],
                 "filename": tool["filename"],
+                "toolKey": tool.get("tool_key", ""),
                 "description": tool.get("description", ""),
                 "requiresCountsMode": bool(tool.get("requires_counts_mode")),
             }
@@ -155,6 +200,10 @@ class WebLauncherAPI:
 
     def get_initial_state(self):
         return {
+            "version": APP_VERSION,
+            "githubRepo": self.settings.get("github_repo", GITHUB_REPO),
+            "storageMode": self.settings.get("storage_mode", "sqlite"),
+            "targetYm": self.target_ym,
             "workers": self.worker_count,
             "running": self.running,
             "statusText": self.status_text,
@@ -162,9 +211,14 @@ class WebLauncherAPI:
             "progressText": self.progress_text,
             "progressPercent": self.progress_percent,
             "activeTool": self.active_tool,
-            "needsSetup": not CONFIG_PATH.exists(),
+            "needsSetup": not CONFIG_PATH.exists() and self.settings.get("storage_mode") == "sheets",
             "recoveryNotice": self.recovery_notice,
         }
+
+    def set_target_ym(self, target_ym):
+        ym = str(target_ym or "").strip() or default_target_ym()
+        self.target_ym = ym
+        return {"ok": True, "targetYm": self.target_ym}
 
     def set_workers(self, value):
         workers, error = parse_worker_count(value)
@@ -174,22 +228,23 @@ class WebLauncherAPI:
         os.environ["LOTTERY_WORKERS"] = str(self.worker_count)
         return {"ok": True, "value": self.worker_count}
 
-    def prepare_run(self, filename, counts_mode=None):
+    def prepare_run(self, filename, counts_mode=None, options=None):
         name = self._get_tool_name(filename)
         if not name:
             return {"ok": False, "title": "エラー", "message": "ツールが見つかりません。"}
-        context = self._resolve_run_context(filename, counts_mode)
+        context = self._resolve_run_context(filename, counts_mode, options=options)
         if not context.get("ok"):
             return context
         self._prepared = {
             "filename": filename,
             "counts_mode": counts_mode,
+            "options": options,
             "context": context,
         }
         summary_lines = build_run_summary(name, self.settings, context)
         return {"ok": True, "summary": summary_lines}
 
-    def run_tool(self, filename, counts_mode=None):
+    def run_tool(self, filename, counts_mode=None, options=None):
         name = self._get_tool_name(filename)
         if not name:
             return {"ok": False, "title": "エラー", "message": "ツールが見つかりません。"}
@@ -198,11 +253,12 @@ class WebLauncherAPI:
             if (
                 self._prepared.get("filename") == filename
                 and self._prepared.get("counts_mode") == counts_mode
+                and self._prepared.get("options") == options
             ):
                 context = self._prepared.get("context")
         self._prepared = None
         if not context:
-            context = self._resolve_run_context(filename, counts_mode)
+            context = self._resolve_run_context(filename, counts_mode, options=options)
             if not context.get("ok"):
                 return context
 
@@ -230,6 +286,514 @@ class WebLauncherAPI:
             return {"ok": False, "message": "実行中ではありません。"}
         return {"ok": self.run_controller.request_force_stop()}
 
+    # === Plans & Calculation ===
+    def list_plans(self):
+        db = self._db()
+        plans = db.list_plans()
+        return {"ok": True, "plans": plans, "targetYm": self.target_ym}
+
+    def get_plan_detail(self, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        self.target_ym = ym
+        db = self._db()
+        plan = db.get_or_create_plan(ym)
+        days = db.list_plan_days(plan["id"])
+        parks = db.list_parks()
+        parks_by_code = {p["code"]: p for p in parks}
+        accounts = db.list_accounts()
+        evaluation = evaluate_plan(plan, days, parks_by_code, accounts)
+        return {
+            "ok": True,
+            "plan": plan,
+            "parks": parks,
+            "evaluation": evaluation,
+        }
+
+    def update_plan_settings(self, target_ym, payload):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        db = self._db()
+        data = payload if isinstance(payload, dict) else {}
+        try:
+            updated = db.update_plan(ym, **data)
+            return {"ok": True, "plan": updated}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def upsert_plan_day(self, target_ym, payload):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        db = self._db()
+        data = dict(payload or {})
+        play_date = str(data.pop("play_date", "") or "").strip()
+        if not play_date:
+            return {"ok": False, "message": "日付を入力してください（例: 2026-12-16）。"}
+        try:
+            date_to_grid_position(play_date)
+        except ValueError as exc:
+            return {"ok": False, "message": str(exc)}
+        plan = db.get_or_create_plan(ym)
+        try:
+            day = db.upsert_plan_day(plan["id"], play_date, **data)
+            return {"ok": True, "day": day}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def delete_plan_day(self, target_ym, play_date):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        db = self._db()
+        plan = db.get_or_create_plan(ym)
+        db.delete_plan_day(plan["id"], play_date)
+        return {"ok": True}
+
+    def apply_recommended_votes(self, target_ym=None, phase="evening"):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        db = self._db()
+        plan = db.get_or_create_plan(ym)
+        days = db.list_plan_days(plan["id"])
+        parks_by_code = db.get_parks_by_code()
+        accounts = db.list_accounts()
+        evaluation = evaluate_plan(plan, days, parks_by_code, accounts)
+
+        updated_count = 0
+        for d in evaluation["days"]:
+            if phase == "night":
+                nt17 = d["night_calc"]["selected_17"]["recommended_extra"]
+                nt19 = d["night_calc"]["selected_19"]["recommended_extra"]
+                db.upsert_plan_day(
+                    plan["id"],
+                    d["play_date"],
+                    night_extra_votes_17=nt17,
+                    night_extra_votes_19=nt19,
+                )
+            else:
+                ev17 = d["evening_calc"]["selected_17"]["recommended_votes"]
+                ev19 = d["evening_calc"]["selected_19"]["recommended_votes"]
+                db.upsert_plan_day(
+                    plan["id"],
+                    d["play_date"],
+                    evening_votes_17=ev17,
+                    evening_votes_19=ev19,
+                )
+            updated_count += 1
+        return {"ok": True, "updated": updated_count}
+
+    def list_parks(self):
+        return {"ok": True, "parks": self._db().list_parks()}
+
+    def upsert_park(self, payload):
+        data = payload if isinstance(payload, dict) else {}
+        try:
+            self._db().upsert_park(
+                code=data.get("code", ""),
+                name=data.get("name", ""),
+                bname=data.get("bname", ""),
+                iname=data.get("iname", ""),
+                total_courts=int(data.get("total_courts", 8) or 8),
+                counts_enabled=bool(data.get("counts_enabled", False)),
+            )
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    # === Allocations ===
+    def _build_allocation_summary(self, plan, days, allocations, parks_by_code):
+        actual = {}
+        for alloc in allocations:
+            key = (alloc["play_date"], int(alloc["slot_row"]), alloc["park_code"])
+            actual[key] = actual.get(key, 0) + 1
+
+        summary = []
+        for day in days:
+            park_code = day.get("selected_park_code", "sarue")
+            park_name = parks_by_code.get(park_code, {}).get("name", park_code)
+            for slot_row, ev_col, nt_col in (
+                (5, "evening_votes_17", "night_extra_votes_17"),
+                (6, "evening_votes_19", "night_extra_votes_19"),
+            ):
+                target = int(day.get(ev_col, 0) or 0) + int(day.get(nt_col, 0) or 0)
+                assigned = actual.get((day["play_date"], slot_row, park_code), 0)
+                if target == 0 and assigned == 0:
+                    continue
+                summary.append(
+                    {
+                        "play_date": day["play_date"],
+                        "slot_row": slot_row,
+                        "slot_label": TIME_SLOT_LABELS.get(slot_row, str(slot_row)),
+                        "park_code": park_code,
+                        "park_name": park_name,
+                        "target": target,
+                        "assigned": assigned,
+                        "diff": assigned - target,
+                    }
+                )
+        return summary
+
+    def get_allocations(self, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        db = self._db()
+        plan = db.get_or_create_plan(ym)
+        days = db.list_plan_days(plan["id"])
+        parks_by_code = db.get_parks_by_code()
+        allocations = db.list_allocations(plan["id"])
+        for a in allocations:
+            a["park_name"] = parks_by_code.get(a["park_code"], {}).get("name", a["park_code"])
+            a["slot_label"] = TIME_SLOT_LABELS.get(int(a["slot_row"]), str(a["slot_row"]))
+        summary = self._build_allocation_summary(plan, days, allocations, parks_by_code)
+        return {
+            "ok": True,
+            "targetYm": ym,
+            "allocations": allocations,
+            "summary": summary,
+            "days": days,
+            "parks": list(parks_by_code.values()),
+        }
+
+    def run_auto_allocate(self, target_ym=None, phase="evening"):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        db = self._db()
+        plan = db.get_or_create_plan(ym)
+        days = db.list_plan_days(plan["id"])
+        if not days:
+            return {"ok": False, "message": "練習日が登録されていません。先に「月次計画」タブで日付を追加してください。"}
+        parks_by_code = db.get_parks_by_code()
+        accounts = db.list_accounts()
+        existing = db.list_allocations(plan["id"])
+        try:
+            result = auto_allocate_plan(
+                plan,
+                days,
+                parks_by_code,
+                accounts,
+                existing,
+                phase=phase,
+            )
+            db.replace_allocations(
+                plan["id"],
+                result["allocations"],
+                preserve_locked=True,
+                phase=phase,
+            )
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+        refreshed = self.get_allocations(ym)
+        refreshed["warnings"] = result["warnings"]
+        refreshed["createdCount"] = result["created_count"]
+        refreshed["preservedCount"] = result["preserved_count"]
+        return refreshed
+
+    def update_allocation(self, alloc_id, payload):
+        data = payload if isinstance(payload, dict) else {}
+        db = self._db()
+        parks_by_code = db.get_parks_by_code()
+        plan = db.get_or_create_plan(self.target_ym)
+        all_allocs = db.list_allocations(plan["id"])
+        target = next((a for a in all_allocs if a["id"] == int(alloc_id)), None)
+        if not target:
+            return {"ok": False, "message": "対象の割り振りが見つかりません。"}
+
+        play_date = str(data.get("play_date") or target["play_date"]).strip()
+        slot_row = int(data.get("slot_row") or target["slot_row"])
+        park_code = str(data.get("park_code") or target["park_code"]).strip()
+        park = parks_by_code.get(park_code)
+        if not park or not str(park.get("iname", "")).strip():
+            return {"ok": False, "message": "指定した公園は施設コード(iname)が未設定です。"}
+
+        for other in all_allocs:
+            if (
+                other["id"] != target["id"]
+                and other["user_id"] == target["user_id"]
+                and other["play_date"] == play_date
+                and int(other["slot_row"]) == slot_row
+            ):
+                return {
+                    "ok": False,
+                    "message": f"同一名義({target['user_id']})に同じ日時・時間帯の重複割り振りはできません。",
+                }
+
+        try:
+            week_offset, col_index = date_to_grid_position(play_date)
+        except ValueError as exc:
+            return {"ok": False, "message": str(exc)}
+
+        db.update_allocation(
+            alloc_id,
+            play_date=play_date,
+            slot_row=slot_row,
+            park_code=park_code,
+            bname=park["bname"],
+            iname=park["iname"],
+            week_offset=week_offset,
+            col_index=col_index,
+        )
+        return {"ok": True}
+
+    def toggle_allocation_lock(self, alloc_id, locked):
+        self._db().update_allocation(alloc_id, locked=int(bool(locked)))
+        return {"ok": True}
+
+    def clear_allocations(self, target_ym=None, phase=None, preserve_locked=False):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        db = self._db()
+        plan = db.get_or_create_plan(ym)
+        db.clear_allocations(plan["id"], phase=phase, preserve_locked=bool(preserve_locked))
+        return {"ok": True}
+
+    # === Accounts ===
+    def list_accounts(self):
+        accounts = self._db().list_accounts()
+        return {"ok": True, "accounts": accounts}
+
+    def upsert_account(self, payload):
+        data = payload if isinstance(payload, dict) else {}
+        try:
+            self._db().upsert_account(
+                user_id=data.get("user_id", ""),
+                owner_name=data.get("owner_name", ""),
+                password=data.get("password", ""),
+                active=int(bool(data.get("active", True))),
+                reserve_for_night=int(bool(data.get("reserve_for_night", False))),
+                penalty_status=data.get("penalty_status", ""),
+                expiry_date=data.get("expiry_date", ""),
+                notes=data.get("notes", ""),
+            )
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def delete_account(self, user_id):
+        self._db().delete_account(user_id)
+        return {"ok": True}
+
+    def import_accounts_dialog(self, kind="csv"):
+        if not self.window or webview is None:
+            return {"ok": False, "message": "ファイルダイアログを利用できません。"}
+        file_types = (
+            ("Excel (*.xlsx)",)
+            if kind == "xlsx"
+            else ("CSV (*.csv)", "All files (*.*)")
+        )
+        selected = self.window.create_file_dialog(
+            webview.OPEN_DIALOG,
+            allow_multiple=False,
+            file_types=file_types,
+        )
+        if not selected:
+            return {"ok": False, "cancelled": True}
+        path = selected[0]
+        try:
+            db = self._db()
+            if kind == "xlsx" or str(path).lower().endswith(".xlsx"):
+                res = import_accounts_from_xlsx(db, path)
+            else:
+                res = import_accounts_from_csv(db, path)
+            return {"ok": True, **res, "path": path}
+        except Exception as exc:
+            return {"ok": False, "message": f"取込に失敗しました: {exc}"}
+
+    def import_from_google_sheets(self):
+        try:
+            res = import_from_google_sheets(self._db(), self.settings)
+            return {"ok": True, **res}
+        except Exception as exc:
+            return {"ok": False, "message": f"Googleシートからの移行に失敗しました: {exc}"}
+
+    def export_csv_dialog(self, dataset, target_ym=None):
+        if not self.window or webview is None:
+            return {"ok": False, "message": "ファイル保存ダイアログを利用できません。"}
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        default_name = f"{dataset}_{ym}.csv"
+        save_path = self.window.create_file_dialog(
+            webview.SAVE_DIALOG,
+            save_filename=default_name,
+        )
+        if not save_path:
+            return {"ok": False, "cancelled": True}
+        target_path = save_path[0] if isinstance(save_path, (list, tuple)) else save_path
+        db = self._db()
+        try:
+            if dataset == "accounts":
+                header = ["会員番号", "名義人", "有効", "夜温存", "ペナルティ", "期限", "最終確認", "メモ"]
+                rows = [
+                    [
+                        a["user_id"],
+                        a["owner_name"],
+                        "1" if a["active"] else "0",
+                        "1" if a["reserve_for_night"] else "0",
+                        a["penalty_status"],
+                        a["expiry_date"],
+                        a["last_checked_at"],
+                        a["notes"],
+                    ]
+                    for a in db.list_accounts()
+                ]
+            elif dataset == "allocations":
+                plan = db.get_or_create_plan(ym)
+                parks = db.get_parks_by_code()
+                header = ["会員番号", "希望", "フェーズ", "日付", "時間帯", "公園", "ロック"]
+                rows = [
+                    [
+                        a["user_id"],
+                        a["pref_index"],
+                        "夕方" if a["phase"] == "evening" else "夜追加",
+                        a["play_date"],
+                        TIME_SLOT_LABELS.get(int(a["slot_row"]), str(a["slot_row"])),
+                        parks.get(a["park_code"], {}).get("name", a["park_code"]),
+                        "1" if a["locked"] else "0",
+                    ]
+                    for a in db.list_allocations(plan["id"])
+                ]
+            else:
+                res_data = self.get_tool_results(dataset, ym)
+                header = res_data["header"]
+                rows = res_data["rows"]
+            export_rows_to_csv(target_path, header, rows)
+            return {"ok": True, "path": str(target_path), "count": len(rows)}
+        except Exception as exc:
+            return {"ok": False, "message": f"CSV出力に失敗しました: {exc}"}
+
+    # === Results ===
+    def get_tool_results(self, tool_key, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        tool = next((t for t in TOOL_REGISTRY if t.get("tool_key") == tool_key), None)
+        header = list(tool.get("output_header", [])) if tool else []
+        raw_rows = self._db().list_tool_results(tool_key, ym)
+        rows = []
+        summary_counts = {}
+        for item in raw_rows:
+            if tool_key == "apply":
+                row = [
+                    item["user_id"],
+                    str(item["pref_index"]),
+                    item["status"],
+                    item["col1"],
+                    item["col2"],
+                    item["recorded_at"],
+                ]
+            elif tool_key == "confirm_win":
+                row = [
+                    item["user_id"],
+                    item["col1"],
+                    item["col2"],
+                    item["col3"],
+                    item["status"],
+                    item["col4"],
+                ]
+            else:
+                row = [
+                    item["user_id"],
+                    item["col1"],
+                    item["col2"],
+                    item["col3"],
+                    item["col4"],
+                    item["col5"],
+                    item["col6"],
+                ]
+                if header:
+                    row = row[: len(header)]
+            rows.append(row)
+
+            if tool_key == "reserve" and item["col1"] and item["col1"] not in {"ログイン不可", "一時停止期間中"}:
+                key = f"{item['col1']} {item['col2']} {item['col3']}".strip()
+                summary_counts[key] = summary_counts.get(key, 0) + 1
+            elif tool_key == "elect":
+                for d, t, p in ((item["col1"], item["col2"], item["col3"]), (item["col4"], item["col5"], item["col6"])):
+                    if d and d not in {"ログイン不可", "一時停止期間中"}:
+                        key = f"{d} {t} {p}".strip()
+                        summary_counts[key] = summary_counts.get(key, 0) + 1
+
+        summary = [
+            {"label": label, "count": count}
+            for label, count in sorted(summary_counts.items())
+        ]
+        return {"ok": True, "toolKey": tool_key, "targetYm": ym, "header": header, "rows": rows, "summary": summary}
+
+    def clear_tool_results(self, tool_key, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        db = self._db()
+        db.clear_tool_results(tool_key, ym)
+        db.clear_progress_rows(f"{tool_key}:{ym}")
+        return {"ok": True}
+
+    # === DB Backup / Restore ===
+    def backup_db_dialog(self):
+        if not self.window or webview is None:
+            return {"ok": False, "message": "ファイル保存ダイアログを利用できません。"}
+        save_path = self.window.create_file_dialog(
+            webview.SAVE_DIALOG,
+            save_filename="court_reserve_backup.db",
+        )
+        if not save_path:
+            return {"ok": False, "cancelled": True}
+        dest = save_path[0] if isinstance(save_path, (list, tuple)) else save_path
+        try:
+            self._db().backup_to(dest)
+            return {"ok": True, "path": str(dest)}
+        except Exception as exc:
+            return {"ok": False, "message": f"バックアップに失敗しました: {exc}"}
+
+    def restore_db_dialog(self):
+        if not self.window or webview is None:
+            return {"ok": False, "message": "ファイル選択ダイアログを利用できません。"}
+        selected = self.window.create_file_dialog(
+            webview.OPEN_DIALOG,
+            allow_multiple=False,
+            file_types=("SQLite DB (*.db)", "All files (*.*)"),
+        )
+        if not selected:
+            return {"ok": False, "cancelled": True}
+        src = selected[0]
+        try:
+            self._db().restore_from(src)
+            return {"ok": True, "path": str(src)}
+        except Exception as exc:
+            return {"ok": False, "message": f"復元に失敗しました: {exc}"}
+
+    # === Updates ===
+    def get_app_info(self):
+        return {
+            "version": APP_VERSION,
+            "githubRepo": self.settings.get("github_repo", GITHUB_REPO),
+            "dbPath": self.settings.get("db_path", str(DEFAULT_DB_PATH)),
+            "storageMode": self.settings.get("storage_mode", "sqlite"),
+        }
+
+    def check_for_updates(self):
+        repo = str(self.settings.get("github_repo", "") or GITHUB_REPO).strip()
+        token = str(self.settings.get("github_token", "") or "").strip()
+        return fetch_latest_release(github_repo=repo, token=token, current_version=APP_VERSION)
+
+    def install_update(self):
+        info = self.check_for_updates()
+        if not info.get("ok"):
+            return info
+        if not info.get("has_update"):
+            return {"ok": False, "message": f"現在のバージョン (v{APP_VERSION}) は最新です。"}
+        download_url = info.get("download_url")
+        if not download_url:
+            return {"ok": False, "message": f"現在のOS ({info.get('platform')}) 向けビルドがリリース内に見つかりません。"}
+        token = str(self.settings.get("github_token", "") or "").strip()
+        try:
+            zip_path = download_and_prepare_update(
+                download_url,
+                expected_sha256=info.get("sha256", ""),
+                token=token,
+            )
+            res = apply_update_and_restart(zip_path)
+        except Exception as exc:
+            return {"ok": False, "message": f"アップデートに失敗しました: {exc}"}
+
+        if res.get("restarting"):
+            def _exit_soon():
+                try:
+                    if self.window:
+                        self.window.destroy()
+                except Exception:
+                    pass
+                os._exit(0)
+
+            threading.Timer(0.6, _exit_soon).start()
+        return res
+
+    # === Settings / Help / Diagnostics ===
     def get_settings(self):
         return stringify_settings(self.settings)
 
@@ -240,6 +804,10 @@ class WebLauncherAPI:
         new_settings, error = coerce_settings(settings)
         if error:
             return {"ok": False, "message": error}
+        # 任意空欄の許可（github_token, default_target_ym）
+        for optional_key in ("github_token", "default_target_ym"):
+            if optional_key in settings and not str(settings.get(optional_key, "")).strip():
+                new_settings[optional_key] = ""
         try:
             save_settings(new_settings)
         except OSError as exc:

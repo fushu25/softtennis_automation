@@ -7,8 +7,11 @@ from core.account_worker import (
     stop_if_network_error,
 )
 from core.lottery_progress import ProgressReporter, SimpleProgressTracker
-from core.lottery_sheets import SheetsClient
+from core.lottery_sheets import SheetsClient as _DefaultSheetsClient
+from core.storage import create_storage_client, get_storage_mode
 from core.stop_control import create_stop_api, env_stop_requested
+
+SheetsClient = _DefaultSheetsClient
 from core.worker_pool import run_workers
 
 __all__ = [
@@ -69,7 +72,14 @@ def run_simple_account_tool(
     progress_label_formatter=None,
     completion_message="🎉 すべて完了しました。",
 ):
-    sheets = SheetsClient(config, output_header)
+    if SheetsClient is not _DefaultSheetsClient or get_storage_mode(config) == "sheets":
+        sheets = SheetsClient(config, output_header)
+    else:
+        sheets = create_storage_client(
+            config,
+            output_header,
+            tool_key=getattr(config, "tool_key", ""),
+        )
     if progress_label_formatter:
         progress = SimpleProgressTracker(sheets, output_header, progress_label_formatter)
     else:

@@ -1,9 +1,11 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from core.local_db import default_target_ym
 from core.tool_config import (
     DEFAULT_BOT_ALERT_COOLDOWN_SEC,
     DEFAULT_BOT_ALERT_TEXT,
+    DEFAULT_DB_PATH,
     DEFAULT_DELETE_PROGRESS_SHEET,
     DEFAULT_MAX_RETRIES_PER_USER,
     DEFAULT_PASSWORD,
@@ -11,8 +13,10 @@ from core.tool_config import (
     DEFAULT_SHEETS_INPUT_ID,
     DEFAULT_SHEETS_INPUT_RANGE,
     DEFAULT_SHEETS_OUTPUT_ID,
+    DEFAULT_STORAGE_MODE,
     DEFAULT_URL_TOP,
     DEFAULT_WAIT_TIMEOUT_SEC as COMMON_DEFAULT_WAIT_TIMEOUT_SEC,
+    load_password_map,
 )
 from core.text_normalizer import TextNormalizer
 from core.environment import (
@@ -54,6 +58,12 @@ class AppConfig:
     bot_alert_text: str = DEFAULT_BOT_ALERT_TEXT
     bot_alert_cooldown_sec: int = DEFAULT_BOT_ALERT_COOLDOWN_SEC
     workers: int = DEFAULT_WORKERS
+    storage_mode: str = DEFAULT_STORAGE_MODE
+    db_path: Path = DEFAULT_DB_PATH
+    target_ym: str = ""
+    tool_key: str = "apply"
+    alloc_phase: str = "all"
+    password_map: dict = field(default_factory=dict)
     sheets_credentials: Path = DEFAULT_SHEETS_CREDENTIALS
     sheets_input_id: str = DEFAULT_SHEETS_INPUT_ID
     sheets_input_range: str = DEFAULT_SHEETS_INPUT_RANGE
@@ -164,12 +174,24 @@ class InputParser:
 
 
 def load_config():
+    storage_mode = env_str("LOTTERY_STORAGE", DEFAULT_STORAGE_MODE).lower()
+    if storage_mode not in {"sqlite", "sheets"}:
+        storage_mode = DEFAULT_STORAGE_MODE
+    db_path = env_path("LOTTERY_DB_PATH", DEFAULT_DB_PATH)
+    target_ym = env_str("LOTTERY_TARGET_YM", default_target_ym())
+    alloc_phase = env_str("LOTTERY_ALLOC_PHASE", "all")
     return AppConfig(
         password=env_str("LOTTERY_PASSWORD", DEFAULT_PASSWORD),
         max_retries_per_user=env_int(
             "LOTTERY_MAX_RETRIES_PER_USER",
             DEFAULT_MAX_RETRIES_PER_USER,
         ),
+        storage_mode=storage_mode,
+        db_path=db_path,
+        target_ym=target_ym,
+        tool_key="apply",
+        alloc_phase=alloc_phase,
+        password_map=load_password_map(storage_mode, db_path),
         sheets_credentials=env_path(
             "LOTTERY_SHEETS_CREDENTIALS",
             DEFAULT_SHEETS_CREDENTIALS,

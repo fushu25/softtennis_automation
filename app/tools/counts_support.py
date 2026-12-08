@@ -11,9 +11,13 @@ from core.environment import (
     env_path,
     env_str,
 )
+from core.local_db import default_target_ym
 from core.tool_config import (
+    DEFAULT_DB_PATH,
+    DEFAULT_PASSWORD,
     DEFAULT_SHEETS_CREDENTIALS,
     DEFAULT_SHEETS_INPUT_ID,
+    DEFAULT_STORAGE_MODE,
     DEFAULT_URL_TOP,
 )
 
@@ -54,11 +58,15 @@ class Locators:
 @dataclass(frozen=True)
 class AppConfig:
     url_top: str = DEFAULT_URL_TOP
+    password: str = DEFAULT_PASSWORD
     wait_timeout_sec: int = DEFAULT_WAIT_TIMEOUT_SEC
     usedate_change_timeout_sec: int = DEFAULT_USEDATE_CHANGE_TIMEOUT_SEC
     max_retries: int = DEFAULT_MAX_RETRIES
     max_weeks: int = DEFAULT_MAX_WEEKS
     retry_wait_sec: int = DEFAULT_RETRY_WAIT_SEC
+    storage_mode: str = DEFAULT_STORAGE_MODE
+    db_path: Path = DEFAULT_DB_PATH
+    target_ym: str = ""
     sheets_credentials: Path = DEFAULT_SHEETS_CREDENTIALS
     sheets_id: str = DEFAULT_SHEETS_ID
     sheet_name: str = DEFAULT_SHEET_NAME
@@ -83,7 +91,11 @@ def load_config():
     sheets_id = env_str("LOTTERY_SHEETS_INPUT_ID", "")
     if not sheets_id:
         sheets_id = env_str("LOTTERY_SHEETS_OUTPUT_ID", DEFAULT_SHEETS_ID)
+    storage_mode = env_str("LOTTERY_STORAGE", DEFAULT_STORAGE_MODE).lower()
+    if storage_mode not in {"sqlite", "sheets"}:
+        storage_mode = DEFAULT_STORAGE_MODE
     return AppConfig(
+        password=env_str("LOTTERY_PASSWORD", DEFAULT_PASSWORD),
         wait_timeout_sec=env_int("LOTTERY_WAIT_TIMEOUT_SEC", DEFAULT_WAIT_TIMEOUT_SEC),
         usedate_change_timeout_sec=env_int(
             "LOTTERY_USEDATE_CHANGE_TIMEOUT_SEC",
@@ -92,6 +104,9 @@ def load_config():
         max_retries=env_int("LOTTERY_COUNTS_MAX_RETRIES", DEFAULT_MAX_RETRIES),
         max_weeks=env_int("LOTTERY_COUNTS_MAX_WEEKS", DEFAULT_MAX_WEEKS),
         retry_wait_sec=env_int("LOTTERY_COUNTS_RETRY_WAIT_SEC", DEFAULT_RETRY_WAIT_SEC),
+        storage_mode=storage_mode,
+        db_path=env_path("LOTTERY_DB_PATH", DEFAULT_DB_PATH),
+        target_ym=env_str("LOTTERY_TARGET_YM", default_target_ym()),
         sheets_credentials=env_path(
             "LOTTERY_SHEETS_CREDENTIALS",
             DEFAULT_SHEETS_CREDENTIALS,

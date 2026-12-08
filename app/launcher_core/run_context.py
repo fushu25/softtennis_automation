@@ -1,8 +1,10 @@
 import os
 
+from core.local_db import LocalDatabase, default_target_ym
 from tool_registry import upgrade_lottery_output_range
 
 from .constants import (
+    DEFAULT_DB_PATH,
     DEFAULT_PROGRESS_SHEET_TITLE,
     DEFAULT_SHEETS_OUTPUT_RANGE,
     DEFAULT_WORKERS,
@@ -15,6 +17,17 @@ COUNTS_MODE_LABELS = {
     "evening": "夕方のみ",
     "night": "夜のみ",
     "both": "両方",
+}
+
+ALLOC_PHASE_LABELS = {
+    "all": "すべて",
+    "evening": "夕方分のみ",
+    "night": "夜の最終調整のみ",
+}
+
+CONFIRM_WIN_MODE_LABELS = {
+    "capture": "DOM採取モード（安全・確定押下なし）",
+    "execute": "確定実行モード（検証済みセレクタ使用）",
 }
 
 
@@ -64,7 +77,17 @@ def parse_worker_count(value):
     return workers, ""
 
 
-def resolve_run_context(settings, filename, workers, counts_mode=None, running=False):
+def resolve_run_context(
+    settings,
+    filename,
+    workers,
+    counts_mode=None,
+    running=False,
+    *,
+    target_ym=None,
+    alloc_phase="all",
+    confirm_win_mode="capture",
+):
     if running:
         return {
             "ok": False,
@@ -94,6 +117,12 @@ def resolve_run_context(settings, filename, workers, counts_mode=None, running=F
         }
     apply_settings_env(effective_settings)
 
+    storage_mode = str(effective_settings.get("storage_mode", "sqlite") or "sqlite").lower()
+    db_path = str(effective_settings.get("db_path", "") or "").strip() or str(DEFAULT_DB_PATH)
+    resolved_ym = str(target_ym or effective_settings.get("default_target_ym", "") or "").strip() or default_target_ym()
+    resolved_phase = alloc_phase if alloc_phase in ALLOC_PHASE_LABELS else "all"
+    resolved_confirm_mode = confirm_win_mode if confirm_win_mode in CONFIRM_WIN_MODE_LABELS else "capture"
+
     mode_label = ""
     if is_counts_tool(filename):
         if counts_mode not in COUNTS_MODE_LABELS:
@@ -104,9 +133,57 @@ def resolve_run_context(settings, filename, workers, counts_mode=None, running=F
             }
         mode_label = COUNTS_MODE_LABELS[counts_mode]
 
+    if filename == "tools/当選確定.py" and resolved_confirm_mode == "execute":
+        from tools.当選確定 import validate_confirm_win_runtime
+
+        try:
+            validate_confirm_win_runtime("execute")
+        except Exception as exc:
+            return {"ok": False, "title": "当選確定（安全ガード）", "message": str(exc)}
+
+    if storage_mode == "sqlite":
+        db = LocalDatabase(db_path)
+        accounts = db.list_accounts(active_only=True)
+        if filename == "tools/申込数取得.py":
+            plan = db.get_or_create_plan(resolved_ym)
+            days = db.list_plan_days(plan["id"])
+            if not days:
+                return {
+                    "ok": False,
+                    "title": "対象日付なし",
+                    "message": f"{resolved_ym} の練習日が登録されていません。「月次計画」タブで日付を追加してください。",
+                }
+            if not str(plan.get("counts_login_user_id", "")).strip() and not accounts:
+                return {
+                    "ok": False,
+                    "title": "アカウント未登録",
+                    "message": "申込数取得に使う会員番号が未設定です。計画タブまたはアカウント台帳を設定してください。",
+                }
+        elif filename == "tools/抽選申し込み.py":
+            plan = db.get_or_create_plan(resolved_ym)
+            allocs = db.list_allocations(plan["id"], phase=resolved_phase)
+            if not allocs:
+                return {
+                    "ok": False,
+                    "title": "割り振りなし",
+                    "message": f"{resolved_ym}（{ALLOC_PHASE_LABELS[resolved_phase]}）の割り振りがありません。「自動割り振り」タブで先に割り振りを生成してください。",
+                }
+        else:
+            if not accounts:
+                return {
+                    "ok": False,
+                    "title": "アカウント未登録",
+                    "message": "有効なアカウントが1件も登録されていません。「アカウント & 設定」タブから登録または取り込みを行ってください。",
+                }
+
     return {
         "ok": True,
         "workers": workers,
+        "storage_mode": storage_mode,
+        "db_path": db_path,
+        "target_ym": resolved_ym,
+        "alloc_phase": resolved_phase,
+        "confirm_win_mode": resolved_confirm_mode,
         "effective_output_range": effective_output_range,
         "effective_progress_title": effective_progress_title,
         "counts_mode": counts_mode if is_counts_tool(filename) else "",
@@ -116,6 +193,15 @@ def resolve_run_context(settings, filename, workers, counts_mode=None, running=F
 
 def apply_run_context_env(filename, context):
     os.environ["LOTTERY_WORKERS"] = str(context["workers"])
+    os.environ["LOTTERY_STORAGE"] = str(context.get("storage_mode", "sqlite"))
+    os.environ["LOTTERY_DB_PATH"] = str(context.get("db_path", DEFAULT_DB_PATH))
+    os.environ["LOTTERY_TARGET_YM"] = str(context.get("target_ym", default_target_ym()))
+    os.environ["LOTTERY_ALLOC_PHASE"] = str(context.get("alloc_phase", "all"))
+    if filename == "tools/当選確定.py":
+        os.environ["LOTTERY_CONFIRM_WIN_MODE"] = str(context.get("confirm_win_mode", "capture"))
+    else:
+        os.environ.pop("LOTTERY_CONFIRM_WIN_MODE", None)
+
     if context["effective_output_range"]:
         os.environ["LOTTERY_SHEETS_OUTPUT_RANGE"] = str(context["effective_output_range"])
     else:
@@ -134,12 +220,26 @@ def build_run_summary(name, settings, context):
     lines = [
         f"ツール: {name}",
         f"同時実行数: {context['workers']}",
-        f"入力シートID: {settings.get('sheets_input_id', '')}",
-        f"入力範囲: {settings.get('sheets_input_range', '')}",
-        f"出力シートID: {settings.get('sheets_output_id', '')}",
-        f"出力範囲: {context['effective_output_range']}",
-        f"進捗シート名: {context['effective_progress_title']}",
+        f"対象月: {context.get('target_ym', '')}",
     ]
-    if context["mode_label"]:
+    if context.get("storage_mode", "sqlite") == "sqlite":
+        lines.append(f"保存先: ローカルDB ({context.get('db_path', '')})")
+        if name == "抽選申し込み":
+            phase = context.get("alloc_phase", "all")
+            lines.append(f"申込対象フェーズ: {ALLOC_PHASE_LABELS.get(phase, phase)}")
+        if name == "当選確定":
+            mode = context.get("confirm_win_mode", "capture")
+            lines.append(f"実行モード: {CONFIRM_WIN_MODE_LABELS.get(mode, mode)}")
+    else:
+        lines.extend(
+            [
+                f"入力シートID: {settings.get('sheets_input_id', '')}",
+                f"入力範囲: {settings.get('sheets_input_range', '')}",
+                f"出力シートID: {settings.get('sheets_output_id', '')}",
+                f"出力範囲: {context['effective_output_range']}",
+                f"進捗シート名: {context['effective_progress_title']}",
+            ]
+        )
+    if context.get("mode_label"):
         lines.append(f"申し込み数取得の更新範囲: {context['mode_label']}")
     return lines

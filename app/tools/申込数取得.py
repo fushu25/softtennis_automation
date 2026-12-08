@@ -17,6 +17,7 @@ from core.errors import (
     is_network_error,
 )
 from core.lottery_sheets import SimpleSheetsClient as SheetsClient
+from core.storage import LocalCountsStorageClient, get_storage_mode
 from core.stop_control import create_stop_api
 from tools.counts_support import (
     AppConfig,
@@ -335,14 +336,26 @@ class LotteryBrowser(BaseBrowser):
 def main():
     STOP.reset()
     config = load_config()
-    sheets = SheetsClient(config)
-    layout = find_layout(sheets, config.sheet_name)
-    user_id, password = read_login_info(sheets, config.sheet_name)
-    if not user_id or not password:
-        raise RuntimeError("ログイン情報が未入力です（J3/J4）。")
-
+    storage_mode = get_storage_mode(config)
     mode = load_counts_mode()
-    evening_dates, night_dates, all_dates = read_dates(sheets, config.sheet_name, layout)
+
+    if storage_mode == "sqlite":
+        local_client = LocalCountsStorageClient(config)
+        user_id, password = local_client.get_login_info()
+        if not user_id or not password:
+            raise RuntimeError("ログイン情報が未設定です（月次計画の申込数取得用アカウント、またはアカウント台帳を設定してください）。")
+        evening_dates, night_dates = local_client.get_target_dates(mode)
+        sheets = None
+        layout = None
+    else:
+        sheets = SheetsClient(config)
+        layout = find_layout(sheets, config.sheet_name)
+        user_id, password = read_login_info(sheets, config.sheet_name)
+        if not user_id or not password:
+            raise RuntimeError("ログイン情報が未入力です（J3/J4）。")
+        evening_dates, night_dates, _ = read_dates(sheets, config.sheet_name, layout)
+        local_client = None
+
     if mode == "evening":
         target_date_values = evening_dates
     elif mode == "night":
@@ -426,6 +439,18 @@ def main():
             return
         missing_label = "取得不可"
         print(f"⚠ {last_error}")
+
+    if storage_mode == "sqlite":
+        local_client.save_counts(
+            mode,
+            evening_dates,
+            night_dates,
+            sarue_counts,
+            hikari_counts,
+            missing_label,
+        )
+        print("✅ 申込数の書き込みが完了しました（ローカルDB）。")
+        return
 
     if mode in {"evening", "both"}:
         evening_rows = build_rows(evening_dates, sarue_counts, hikari_counts, missing_label)

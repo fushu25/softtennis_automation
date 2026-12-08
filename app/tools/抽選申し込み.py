@@ -25,8 +25,12 @@ from core.errors import (
     is_transient_site_error_text,
 )
 from core.lottery_progress import ProgressReporter, LotteryProgressTracker as ProgressTracker
-from core.lottery_sheets import SheetsClient
+from core.lottery_sheets import SheetsClient as _DefaultSheetsClient
+from core.storage import create_storage_client, get_storage_mode
+from core.tool_config import resolve_password_for_user
 from core.account_worker import BrowserWorkerBase
+
+SheetsClient = _DefaultSheetsClient
 from core.tool_runtime import build_row_index_by_user, load_input_rows
 from core.stop_control import create_stop_api
 from core.worker_pool import run_workers
@@ -202,7 +206,7 @@ class LotteryBrowser(BaseBrowser):
     def login(self, member_id):
         self.login_common(
             member_id,
-            self.config.password,
+            resolve_password_for_user(self.config, member_id),
             url_top=self.config.url_top,
             login_button_id=Locators.BTN_LOGIN,
             user_id_id=Locators.USER_ID,
@@ -559,7 +563,10 @@ class AccountWorker(BrowserWorkerBase):
 class LotteryRunner:
     def __init__(self, config):
         self.config = config
-        self.sheets = SheetsClient(config, OUTPUT_HEADER)
+        if SheetsClient is not _DefaultSheetsClient or get_storage_mode(config) == "sheets":
+            self.sheets = SheetsClient(config, OUTPUT_HEADER)
+        else:
+            self.sheets = create_storage_client(config, OUTPUT_HEADER, tool_key="apply")
         self.progress = ProgressTracker(self.sheets, OUTPUT_HEADER, LogFormatter.format_entry)
         self.parser = InputParser()
 
@@ -567,13 +574,21 @@ class LotteryRunner:
         pass
 
     def run(self):
-        print(
-            "🔧 設定: "
-            f"input={self.config.sheets_input_id}:{self.config.sheets_input_range} "
-            f"output={self.config.sheets_output_id or self.config.sheets_input_id}:{self.config.sheets_output_range} "
-            f"progress={self.config.progress_sheet_title} "
-            f"delete_progress_sheet={self.config.delete_progress_sheet}"
-        )
+        storage_mode = getattr(self.config, "storage_mode", "sheets")
+        if storage_mode == "sqlite":
+            print(
+                "🔧 設定: "
+                f"storage=sqlite db={self.config.db_path} "
+                f"target_ym={self.config.target_ym} phase={self.config.alloc_phase}"
+            )
+        else:
+            print(
+                "🔧 設定: "
+                f"input={self.config.sheets_input_id}:{self.config.sheets_input_range} "
+                f"output={self.config.sheets_output_id or self.config.sheets_input_id}:{self.config.sheets_output_range} "
+                f"progress={self.config.progress_sheet_title} "
+                f"delete_progress_sheet={self.config.delete_progress_sheet}"
+            )
         self.sheets.ensure_progress_header(["行番号"] + OUTPUT_HEADER)
         rows = load_input_rows(self.sheets)
         row_index_by_user = build_row_index_by_user(rows)

@@ -22,7 +22,8 @@ $args = @(
   "--distpath", "artifacts/dist",
   "--workpath", "artifacts/build",
   "--add-data", "app/launcher_ui.html;.",
-  "--add-data", "app/tool_registry.py;."
+  "--add-data", "app/tool_registry.py;.",
+  "--add-data", "app/version.py;."
 )
 
 Get-ChildItem app/launcher_web -File | Sort-Object Name | ForEach-Object {

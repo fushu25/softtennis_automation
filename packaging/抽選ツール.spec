@@ -20,6 +20,7 @@ hiddenimports += collect_submodules('launcher_core')
 datas = [
     (str(APP_DIR / 'launcher_ui.html'), '.'),
     (str(APP_DIR / 'tool_registry.py'), '.'),
+    (str(APP_DIR / 'version.py'), '.'),
 ]
 datas += [(str(path), 'launcher_web') for path in sorted((APP_DIR / 'launcher_web').glob('*'))]
 datas += [(str(path), 'core') for path in sorted((APP_DIR / 'core').glob('*.py'))]

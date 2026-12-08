@@ -1,0 +1,308 @@
+"""ローカル SQLite と既存 Google Sheets を共通インターフェースで扱うストレージ層。"""
+
+import os
+from datetime import datetime
+
+from core.local_db import LocalDatabase, default_target_ym, now_jst_iso
+
+
+def get_storage_mode(config=None):
+    if config is not None:
+        mode = str(getattr(config, "storage_mode", "") or "").strip().lower()
+        if mode in {"sqlite", "sheets"}:
+            return mode
+    env_mode = os.getenv("LOTTERY_STORAGE", "").strip().lower()
+    if env_mode in {"sqlite", "sheets"}:
+        return env_mode
+    return "sqlite"
+
+
+def _row_to_result_dict(tool_key, row, row_order):
+    cells = [str(c).strip() if c is not None else "" for c in row]
+    user_id = cells[0] if len(cells) > 0 else ""
+
+    if tool_key == "apply":
+        pref_raw = cells[1] if len(cells) > 1 else "0"
+        try:
+            pref_index = int(pref_raw)
+        except ValueError:
+            pref_index = 0
+        return {
+            "user_id": user_id,
+            "pref_index": pref_index,
+            "status": cells[2] if len(cells) > 2 else "",
+            "col1": cells[3] if len(cells) > 3 else "",
+            "col2": cells[4] if len(cells) > 4 else "",
+            "col3": "",
+            "col4": "",
+            "col5": "",
+            "col6": "",
+            "row_order": row_order,
+            "recorded_at": cells[5] if len(cells) > 5 else "",
+        }
+
+    if tool_key == "confirm_win":
+        return {
+            "user_id": user_id,
+            "pref_index": 0,
+            "status": cells[4] if len(cells) > 4 else "",
+            "col1": cells[1] if len(cells) > 1 else "",
+            "col2": cells[2] if len(cells) > 2 else "",
+            "col3": cells[3] if len(cells) > 3 else "",
+            "col4": cells[5] if len(cells) > 5 else "",
+            "col5": "",
+            "col6": "",
+            "row_order": row_order,
+            "recorded_at": now_jst_iso(),
+        }
+
+    status = ""
+    if tool_key == "elect":
+        col1 = cells[1] if len(cells) > 1 else ""
+        if col1 in {"ログイン不可", "一時停止期間中"}:
+            status = "SKIP"
+        elif col1:
+            status = "WIN"
+        else:
+            status = "LOSE"
+
+    return {
+        "user_id": user_id,
+        "pref_index": 0,
+        "status": status,
+        "col1": cells[1] if len(cells) > 1 else "",
+        "col2": cells[2] if len(cells) > 2 else "",
+        "col3": cells[3] if len(cells) > 3 else "",
+        "col4": cells[4] if len(cells) > 4 else "",
+        "col5": cells[5] if len(cells) > 5 else "",
+        "col6": cells[6] if len(cells) > 6 else "",
+        "row_order": row_order,
+        "recorded_at": now_jst_iso(),
+    }
+
+
+def _result_dict_to_row(tool_key, item, width):
+    if tool_key == "apply":
+        row = [
+            item.get("user_id", ""),
+            str(item.get("pref_index", "")),
+            item.get("status", ""),
+            item.get("col1", ""),
+            item.get("col2", ""),
+            item.get("recorded_at", ""),
+        ]
+    elif tool_key == "confirm_win":
+        row = [
+            item.get("user_id", ""),
+            item.get("col1", ""),
+            item.get("col2", ""),
+            item.get("col3", ""),
+            item.get("status", ""),
+            item.get("col4", ""),
+        ]
+    else:
+        row = [
+            item.get("user_id", ""),
+            item.get("col1", ""),
+            item.get("col2", ""),
+            item.get("col3", ""),
+            item.get("col4", ""),
+            item.get("col5", ""),
+            item.get("col6", ""),
+        ]
+    if width:
+        row = row[:width] + [""] * max(0, width - len(row))
+    return row
+
+
+class LocalDBStorageClient:
+    """SheetsClient 互換インターフェースで SQLite へ読み書きするクライアント。"""
+
+    def __init__(self, config, output_header=None, *, tool_key="", db=None):
+        self.config = config
+        self.output_header = list(output_header) if output_header else []
+        self.tool_key = tool_key or getattr(config, "tool_key", "") or ""
+        self.target_ym = getattr(config, "target_ym", "") or default_target_ym()
+        self.alloc_phase = getattr(config, "alloc_phase", "all") or "all"
+        db_path = getattr(config, "db_path", None)
+        self.db = db or LocalDatabase(db_path)
+
+    def _progress_key(self):
+        return f"{self.tool_key}:{self.target_ym}"
+
+    def _sync_account_limit_from_rows(self, rows):
+        if self.tool_key != "limit":
+            return
+        for row in rows:
+            if not row:
+                continue
+            user_id = str(row[0]).strip()
+            if not user_id:
+                continue
+            penalty = str(row[1]).strip() if len(row) > 1 else ""
+            expiry = str(row[2]).strip() if len(row) > 2 else ""
+            if penalty == "ログイン不可" and not expiry:
+                existing = self.db.get_account(user_id)
+                if existing:
+                    expiry = existing.get("expiry_date", "")
+            self.db.update_account_limit(user_id, penalty, expiry)
+
+    def read_input_rows(self):
+        if self.tool_key == "apply":
+            plan = self.db.get_or_create_plan(self.target_ym)
+            allocs = self.db.list_allocations(plan["id"], phase=self.alloc_phase)
+            grouped = {}
+            order = []
+            for alloc in allocs:
+                uid = str(alloc["user_id"]).strip()
+                if uid not in grouped:
+                    grouped[uid] = {}
+                    order.append(uid)
+                grouped[uid][int(alloc["pref_index"])] = alloc
+
+            rows = []
+            for uid in order:
+                row = [uid] + [""] * 10
+                for pref_index, alloc in grouped[uid].items():
+                    if pref_index not in (1, 2):
+                        continue
+                    offset = 0 if pref_index == 1 else 5
+                    row[1 + offset] = str(alloc["week_offset"])
+                    row[2 + offset] = str(alloc["col_index"])
+                    row[3 + offset] = str(alloc["slot_row"])
+                    row[4 + offset] = str(alloc["bname"])
+                    row[5 + offset] = str(alloc["iname"])
+                rows.append(row)
+            return rows
+
+        if self.tool_key == "confirm_win":
+            elect_rows = self.db.list_tool_results("elect", self.target_ym)
+            if elect_rows:
+                win_users = []
+                seen = set()
+                for item in elect_rows:
+                    uid = str(item.get("user_id", "")).strip()
+                    col1 = str(item.get("col1", "")).strip()
+                    if not uid or uid in seen:
+                        continue
+                    if col1 and col1 not in {"ログイン不可", "一時停止期間中"}:
+                        seen.add(uid)
+                        win_users.append([uid])
+                return win_users
+
+        accounts = self.db.list_accounts(active_only=True)
+        return [[acc["user_id"]] for acc in accounts]
+
+    def load_output_rows(self):
+        width = len(self.output_header)
+        rows = self.db.list_tool_results(self.tool_key, self.target_ym)
+        return [_result_dict_to_row(self.tool_key, item, width) for item in rows]
+
+    def ensure_output_header(self, header=None):
+        if header and not self.output_header:
+            self.output_header = list(header)
+
+    def append_output_rows(self, rows):
+        if not rows:
+            return
+        existing = self.db.list_tool_results(self.tool_key, self.target_ym)
+        start_order = len(existing) + 1
+        items = [
+            _row_to_result_dict(self.tool_key, row, start_order + idx)
+            for idx, row in enumerate(rows)
+        ]
+        self.db.append_tool_results(self.tool_key, self.target_ym, items)
+        self._sync_account_limit_from_rows(rows)
+
+    def replace_output_rows(self, rows, header=None):
+        if header and not self.output_header:
+            self.output_header = list(header)
+        items = [
+            _row_to_result_dict(self.tool_key, row, idx + 1)
+            for idx, row in enumerate(rows)
+        ]
+        self.db.replace_tool_results(self.tool_key, self.target_ym, items)
+        self._sync_account_limit_from_rows(rows)
+
+    def ensure_progress_header(self, header=None):
+        return None
+
+    def load_progress_rows(self):
+        return self.db.load_progress_rows(self._progress_key())
+
+    def append_progress_rows(self, rows, header=None):
+        self.db.append_progress_rows(self._progress_key(), rows)
+
+    def delete_progress_sheet(self):
+        self.db.clear_progress_rows(self._progress_key())
+
+
+class LocalCountsStorageClient:
+    """申込数取得.py が SQLite の monthly_plans / plan_days を読み書きするアダプター。"""
+
+    def __init__(self, config, *, db=None):
+        self.config = config
+        self.target_ym = getattr(config, "target_ym", "") or default_target_ym()
+        self.db = db or LocalDatabase(getattr(config, "db_path", None))
+
+    def get_login_info(self):
+        plan = self.db.get_or_create_plan(self.target_ym)
+        uid = str(plan.get("counts_login_user_id", "") or "").strip()
+        pw = str(plan.get("counts_login_password", "") or "").strip()
+        if not uid:
+            accounts = self.db.list_accounts(active_only=True)
+            if accounts:
+                uid = str(accounts[0]["user_id"]).strip()
+                if not pw:
+                    pw = str(accounts[0].get("password", "") or "").strip()
+        if not pw:
+            pw = str(getattr(self.config, "password", "") or os.getenv("LOTTERY_PASSWORD", "")).strip()
+        return uid, pw
+
+    def get_target_dates(self, mode):
+        plan = self.db.get_or_create_plan(self.target_ym)
+        days = self.db.list_plan_days(plan["id"])
+        dates = [d["play_date"] for d in days if d.get("play_date")]
+        evening_dates = dates if mode in {"evening", "both"} else []
+        night_dates = dates if mode in {"night", "both"} else []
+        return evening_dates, night_dates
+
+    def save_counts(self, mode, evening_dates, night_dates, sarue_counts, hikari_counts, missing_label):
+        from tools.counts_support import md_key, parse_md
+
+        plan = self.db.get_or_create_plan(self.target_ym)
+
+        def _to_int_or_none(value):
+            if value is None or value == missing_label or value == "":
+                return None
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return None
+
+        def _save_phase(phase, date_values):
+            for raw_date in date_values:
+                md = parse_md(raw_date)
+                if not md:
+                    continue
+                key = md_key(*md)
+                counts = {
+                    "sarue_17": _to_int_or_none(sarue_counts.get(f"{key}_1700")),
+                    "sarue_19": _to_int_or_none(sarue_counts.get(f"{key}_1900")),
+                    "hikari_17": _to_int_or_none(hikari_counts.get(f"{key}_1700")),
+                    "hikari_19": _to_int_or_none(hikari_counts.get(f"{key}_1900")),
+                }
+                self.db.save_day_counts(plan["id"], raw_date, phase, counts)
+
+        if mode in {"evening", "both"}:
+            _save_phase("evening", evening_dates)
+        if mode in {"night", "both"}:
+            _save_phase("night", night_dates)
+
+
+def create_storage_client(config, output_header=None, *, tool_key=""):
+    if get_storage_mode(config) == "sheets":
+        from core.lottery_sheets import SheetsClient
+
+        return SheetsClient(config, output_header)
+    return LocalDBStorageClient(config, output_header, tool_key=tool_key)

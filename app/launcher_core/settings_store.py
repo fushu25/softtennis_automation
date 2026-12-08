@@ -44,6 +44,9 @@ def normalize_settings_values(settings):
     for key in RANGE_SETTING_KEYS:
         if key in normalized:
             normalized[key] = normalize_a1_range(normalized[key])
+    mode = str(normalized.get("storage_mode", "") or "").strip().lower()
+    if mode in {"sqlite", "sheets"}:
+        normalized["storage_mode"] = mode
     # 保存済みの旧初期値も移行し、他ツールの出力先の自動切替を維持する。
     if normalized.get("sheets_output_range") == "抽選申し込み!A:E":
         normalized["sheets_output_range"] = "抽選申し込み!A:F"
@@ -136,6 +139,10 @@ def coerce_settings(settings):
         raw = str(value).strip()
         if not raw:
             continue
+        if key == "storage_mode":
+            raw = raw.lower()
+            if raw not in {"sqlite", "sheets"}:
+                return {}, "保存モードは sqlite または sheets を指定してください。"
         if key in {"sheets_input_id", "sheets_output_id"}:
             raw = parse_sheet_id(raw)
         if key in RANGE_SETTING_KEYS:
@@ -178,6 +185,23 @@ def parse_sheet_id(value):
 
 def validate_settings(settings):
     settings = normalize_settings_values(settings)
+    storage_mode = str(settings.get("storage_mode", "sqlite") or "sqlite").lower()
+    if storage_mode == "sqlite":
+        from core.local_db import LocalDatabase
+
+        db_path = str(settings.get("db_path", "") or "").strip() or str(SETTINGS_DEFAULTS["db_path"])
+        try:
+            db = LocalDatabase(db_path)
+            info = db.check_integrity()
+            if not info.get("ok"):
+                return False, f"ローカルDBの整合性チェックに失敗しました: {info.get('status')}"
+            return True, (
+                f"ローカルDB: OK ({db.db_path})\n"
+                f"登録アカウント数: {info['account_count']}件 / 月次計画数: {info['plan_count']}件"
+            )
+        except Exception as e:
+            return False, f"ローカルDBの確認に失敗しました: {e}"
+
     errors = []
     infos = []
 

@@ -29,8 +29,9 @@ def _mask_value(value):
 
 def mask_settings(settings):
     masked = dict(settings)
-    if "password" in masked:
-        masked["password"] = _mask_value(masked["password"])
+    for secret_key in ("password", "github_token"):
+        if secret_key in masked:
+            masked[secret_key] = _mask_value(masked[secret_key])
     return masked
 
 

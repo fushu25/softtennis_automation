@@ -11,7 +11,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from core.browser import BaseBrowser
 from core.text_normalizer import TextNormalizer
-from core.tool_config import load_account_tool_config
+from core.tool_config import load_account_tool_config, resolve_password_for_user
 from core.account_worker import SimpleAccountWorker
 from core.stop_control import create_stop_api
 from core.tool_runtime import run_simple_account_tool
@@ -46,7 +46,7 @@ class LotteryResultBrowser(BaseBrowser):
     def login(self, user_id):
         self.login_common(
             user_id,
-            self.config.password,
+            resolve_password_for_user(self.config, user_id),
             url_top=self.config.url_top,
             login_button_id=Locators.BTN_LOGIN,
             user_id_id=Locators.USER_ID,

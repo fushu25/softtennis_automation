@@ -1,0 +1,135 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install pyinstaller pywebview selenium beautifulsoup4 google-api-python-client google-auth
+
+      - name: Run project checks
+        run: python3 app/scripts/check_project.py
+
+      - name: Build macOS app
+        run: |
+          python3 -m PyInstaller -y --distpath artifacts/dist --workpath artifacts/build packaging/抽選ツール.spec
+          artifacts/dist/抽選ツール.app/Contents/MacOS/抽選ツール --run-tool tools/存在しない.py || test $? -eq 2
+          ditto -c -k --keepParent artifacts/dist/抽選ツール.app chussen-tool-macos.zip
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chussen-tool-macos
+          path: chussen-tool-macos.zip
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller pywebview selenium beautifulsoup4 google-api-python-client google-auth
+
+      - name: Run project checks
+        run: python app/scripts/check_project.py
+
+      - name: Build Windows exe
+        shell: powershell
+        run: |
+          powershell -ExecutionPolicy Bypass -File packaging/build_windows.ps1
+          ./artifacts/dist/抽選ツール/抽選ツール.exe --run-tool tools/存在しない.py
+          if ($LASTEXITCODE -ne 2) { exit 1 }
+          Compress-Archive -Path artifacts/dist/抽選ツール/* -DestinationPath chussen-tool-windows.zip -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chussen-tool-windows
+          path: chussen-tool-windows.zip
+
+  publish-release:
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Generate manifest.json
+        shell: python
+        run: |
+          import hashlib
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "app")
+          from version import APP_VERSION
+
+          mac_zip = Path("release-assets/chussen-tool-macos/chussen-tool-macos.zip")
+          win_zip = Path("release-assets/chussen-tool-windows/chussen-tool-windows.zip")
+
+          def sha256_file(path):
+              h = hashlib.sha256()
+              with path.open("rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          tag = os.environ.get("GITHUB_REF_NAME", f"v{APP_VERSION}")
+          manifest = {
+              "version": tag.lstrip("vV") or APP_VERSION,
+              "tag": tag,
+              "assets": {
+                  "macos": {
+                      "filename": "chussen-tool-macos.zip",
+                      "sha256": sha256_file(mac_zip),
+                  },
+                  "windows": {
+                      "filename": "chussen-tool-windows.zip",
+                      "sha256": sha256_file(win_zip),
+                  },
+              },
+          }
+          Path("manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/chussen-tool-macos/chussen-tool-macos.zip
+            release-assets/chussen-tool-windows/chussen-tool-windows.zip
+            manifest.json

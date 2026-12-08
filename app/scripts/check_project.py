@@ -56,6 +56,12 @@ def check_imports():
         "from launcher_core.settings_store import normalize_a1_range; "
         "from core.lottery_common import NetworkUnavailableError, TransientSiteError, is_network_error, is_transient_site_error, is_transient_site_error_text; "
         "from core.lottery_sheets import RETRYABLE_API_STATUSES; "
+        "from core.local_db import LocalDatabase; "
+        "from core.storage import LocalDBStorageClient; "
+        "from core.planner import date_to_grid_position, calculate_required_votes; "
+        "from core.import_export import export_rows_to_csv; "
+        "from launcher_core.updater import parse_version; "
+        "from version import APP_VERSION, GITHUB_REPO; "
         "from tool_registry import get_output_header; "
         "from tools.lottery_apply_support import InputParser, OUTPUT_HEADER; "
         "from tools.counts_support import parse_md, build_rows; "
@@ -116,6 +122,11 @@ def check_result_behavior():
     print(result.stdout.strip())
 
 
+def check_v2_behavior():
+    result = run([sys.executable, "-B", "app/scripts/check_v2.py"])
+    print(result.stdout.strip())
+
+
 def check_generated_files():
     findings = []
     for directory, subdirs, files in os.walk(ROOT_DIR):
@@ -166,7 +177,7 @@ def check_docs_layout():
 
 
 def check_root_layout():
-    allowed = {".gitignore", "README.md", "app", "artifacts", "docs", "packaging"}
+    allowed = {".git", ".github", ".gitignore", "README.md", "app", "artifacts", "docs", "packaging"}
     actual = {path.name for path in ROOT_DIR.iterdir()}
     unexpected = sorted(actual - allowed - GENERATED_NAMES)
     if unexpected:
@@ -224,6 +235,7 @@ def main():
         ("imports", check_imports),
         ("core behavior", check_core_behavior),
         ("result behavior", check_result_behavior),
+        ("v2 behavior", check_v2_behavior),
         ("lifecycle behavior", check_lifecycle_behavior),
         ("run-tool missing file", check_run_tool_missing_file),
         ("generated files", check_generated_files),

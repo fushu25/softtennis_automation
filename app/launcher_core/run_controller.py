@@ -50,11 +50,12 @@ class ToolRun:
 
 
 class ToolRunController:
-    def __init__(self, *, append_log, set_status, set_progress, set_running):
+    def __init__(self, *, append_log, set_status, set_progress, set_running, on_finished=None):
         self.append_log = append_log
         self.set_status = set_status
         self.set_progress = set_progress
         self.set_running = set_running
+        self.on_finished = on_finished
         self._lock = threading.Lock()
         self._run = None
 
@@ -120,6 +121,7 @@ class ToolRunController:
             else:
                 self.append_log(f"\n=== エラー: {run.name} が終了コード {return_code} で終了しました ===\n")
         except Exception:
+            return_code = 1
             self.append_log("\n=== エラー ===\n" + traceback.format_exc())
         finally:
             if process:
@@ -132,14 +134,19 @@ class ToolRunController:
                         process.stdout.close()
                     except OSError:
                         pass
-            self._finish_run(run)
+            self._finish_run(run, return_code=locals().get("return_code", 1))
 
-    def _finish_run(self, run):
+    def _finish_run(self, run, return_code=0):
         try:
             remove_stop_file(run.stop_file)
             self.set_status("待機中", "idle")
             self.set_progress("完了件数: 0 / 0", 0)
             self.set_running(False, run.name)
+            if callable(self.on_finished):
+                try:
+                    self.on_finished(run.name, run.filename, return_code)
+                except Exception:
+                    pass
         finally:
             with self._lock:
                 if self._run is run:
