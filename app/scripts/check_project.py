@@ -184,7 +184,7 @@ def check_docs_layout():
 
 
 def check_root_layout():
-    allowed = {".git", ".github", ".gitignore", "README.md", "app", "artifacts", "docs", "packaging"}
+    allowed = {".git", ".github", ".gitignore", "AGENTS.md", "README.md", "app", "artifacts", "docs", "packaging"}
     actual = {path.name for path in ROOT_DIR.iterdir()}
     unexpected = sorted(actual - allowed - GENERATED_NAMES)
     if unexpected:
