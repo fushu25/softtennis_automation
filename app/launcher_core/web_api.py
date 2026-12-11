@@ -3,12 +3,28 @@ import datetime
 import json
 import os
 import threading
+import webbrowser
 
 try:
     import webview
 except Exception:
     webview = None
 
+from core.account_management import (
+    DEFAULT_ROSTER_SHEET_ID,
+    GoogleSheetsRosterGateway,
+    cancel_renewal_request as cancel_renewal_req,
+    extract_spreadsheet_id,
+    flush_writeback_queue,
+    get_monthly_step1_state,
+    get_renewal_dashboard,
+    get_writeback_summary,
+    inspect_fixed_roster_sheet,
+    list_roster_accounts_enriched,
+    mark_renewal_requested as mark_renewal_req,
+    set_monthly_account_flags,
+    sync_fixed_roster as sync_fixed_roster_sheet,
+)
 from core.import_export import (
     export_rows_to_csv,
     import_accounts_from_csv,
@@ -178,6 +194,8 @@ class WebLauncherAPI:
         ym = str(opts.get("target_ym") or self.target_ym or default_target_ym()).strip()
         alloc_phase = str(opts.get("alloc_phase") or "all").strip()
         confirm_win_mode = str(opts.get("confirm_win_mode") or "capture").strip()
+        target_user_ids = opts.get("target_user_ids") or []
+        limit_scope = str(opts.get("limit_scope") or "").strip()
         return resolve_run_context(
             self.settings,
             filename,
@@ -187,6 +205,8 @@ class WebLauncherAPI:
             target_ym=ym,
             alloc_phase=alloc_phase,
             confirm_win_mode=confirm_win_mode,
+            target_user_ids=target_user_ids,
+            limit_scope=limit_scope,
         )
 
     def get_tools(self):
@@ -235,6 +255,12 @@ class WebLauncherAPI:
         name = self._get_tool_name(filename)
         if not name:
             return {"ok": False, "title": "エラー", "message": "ツールが見つかりません。"}
+        opts = options if isinstance(options, dict) else {}
+        if filename == "tools/アカウント期限確認.py":
+            ym = str(opts.get("target_ym") or self.target_ym or default_target_ym()).strip()
+            t_ids = [str(u).strip() for u in (opts.get("target_user_ids") or []) if str(u).strip()]
+            if t_ids:
+                self._db().clear_tool_results_for_users("limit", ym, t_ids)
         context = self._resolve_run_context(filename, counts_mode, options=options)
         if not context.get("ok"):
             return context
@@ -857,8 +883,8 @@ class WebLauncherAPI:
         new_settings, error = coerce_settings(settings)
         if error:
             return {"ok": False, "message": error}
-        # 任意空欄の許可（github_token, default_target_ym）
-        for optional_key in ("github_token", "default_target_ym"):
+        # 任意空欄の許可（github_token, default_target_ym, roster_tab_name）
+        for optional_key in ("github_token", "default_target_ym", "roster_tab_name"):
             if optional_key in settings and not str(settings.get(optional_key, "")).strip():
                 new_settings[optional_key] = ""
         try:
@@ -896,3 +922,216 @@ class WebLauncherAPI:
         if not result.get("ok"):
             return {"ok": False, "message": result.get("message", "作成に失敗しました。")}
         return {"ok": True, "path": result.get("path", ""), "dir": result.get("dir", "")}
+
+    # === Fixed Roster Account Management & Monthly Step 1 ===
+    def _roster_gateway(self):
+        cred_path = str(self.settings.get("sheets_credentials", "") or "").strip()
+        return GoogleSheetsRosterGateway(cred_path)
+
+    def get_account_workspace_summary(self, target_ym=None):
+        db = self._db()
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        cfg = db.get_roster_sync_config()
+        if not cfg.get("spreadsheet_id"):
+            cfg["spreadsheet_id"] = (
+                extract_spreadsheet_id(self.settings.get("roster_sheet_id"))
+                or DEFAULT_ROSTER_SHEET_ID
+            )
+        if not cfg.get("tab_name"):
+            cfg["tab_name"] = str(self.settings.get("roster_tab_name") or "").strip()
+        try:
+            last_diff = json.loads(cfg.get("last_diff_json") or "{}")
+        except Exception:
+            last_diff = {}
+        wb_counts, _ = get_writeback_summary(db)
+        renewal = get_renewal_dashboard(db)
+        issues = db.list_roster_issues()
+        sid = cfg.get("spreadsheet_id", "")
+        roster_url = f"https://docs.google.com/spreadsheets/d/{sid}/edit" if sid else ""
+        step1 = get_monthly_step1_state(db, ym)
+        return {
+            "ok": True,
+            "roster_config": {
+                **cfg,
+                "last_diff": last_diff,
+                "roster_url": roster_url,
+            },
+            "issues_count": len(issues),
+            "issues": issues,
+            "writeback_counts": wb_counts,
+            "renewal_counts": renewal["counts"],
+            "step1_counts": step1["counts"],
+            "step1_stage": step1["stage"],
+        }
+
+    def list_fixed_roster_tabs(self, sheet_url=""):
+        try:
+            db = self._db()
+            cfg = db.get_roster_sync_config()
+            sid = (
+                extract_spreadsheet_id(sheet_url)
+                or extract_spreadsheet_id(cfg.get("spreadsheet_id"))
+                or extract_spreadsheet_id(self.settings.get("roster_sheet_id"))
+                or DEFAULT_ROSTER_SHEET_ID
+            )
+            info = inspect_fixed_roster_sheet(
+                self._roster_gateway(),
+                sid,
+                tab_name=str(cfg.get("tab_name") or self.settings.get("roster_tab_name") or "").strip(),
+            )
+            return {"ok": True, **info}
+        except Exception as exc:
+            return {"ok": False, "message": f"名簿シートのタブ取得に失敗しました: {exc}"}
+
+    def save_fixed_roster_config(self, sheet_url, tab_name):
+        sid = extract_spreadsheet_id(sheet_url) or DEFAULT_ROSTER_SHEET_ID
+        tab = str(tab_name or "").strip()
+        if not tab:
+            return {"ok": False, "message": "固定名簿タブ名を指定してください。"}
+        db = self._db()
+        try:
+            info = inspect_fixed_roster_sheet(self._roster_gateway(), sid, tab_name=tab)
+            if info.get("header_error"):
+                return {"ok": False, "message": info["header_error"]}
+            saved = db.save_roster_sync_config(
+                spreadsheet_id=sid,
+                spreadsheet_title=info.get("spreadsheet_title", ""),
+                tab_name=tab,
+                column_map_json=json.dumps(info.get("column_map") or {}, ensure_ascii=False),
+                last_error="",
+            )
+            new_settings = dict(self.settings)
+            new_settings["roster_sheet_id"] = sid
+            new_settings["roster_tab_name"] = tab
+            save_settings(new_settings)
+            self.settings = load_settings()
+            return {"ok": True, "roster_config": saved, **info}
+        except Exception as exc:
+            return {"ok": False, "message": f"固定名簿の設定確認に失敗しました: {exc}"}
+
+    def sync_fixed_roster(self, target_ym=None, sheet_url="", tab_name=""):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            res = sync_fixed_roster_sheet(
+                self._db(),
+                self._roster_gateway(),
+                settings=self.settings,
+                spreadsheet_id=sheet_url,
+                tab_name=tab_name,
+                target_ym=ym,
+            )
+            return res
+        except Exception as exc:
+            return {"ok": False, "message": f"固定名簿の読み込みに失敗しました: {exc}"}
+
+    def open_fixed_roster_in_browser(self):
+        cfg = self._db().get_roster_sync_config()
+        sid = (
+            extract_spreadsheet_id(cfg.get("spreadsheet_id"))
+            or extract_spreadsheet_id(self.settings.get("roster_sheet_id"))
+            or DEFAULT_ROSTER_SHEET_ID
+        )
+        url = f"https://docs.google.com/spreadsheets/d/{sid}/edit"
+        try:
+            webbrowser.open(url)
+            return {"ok": True, "url": url}
+        except Exception as exc:
+            return {"ok": False, "message": f"ブラウザで開けませんでした: {exc}", "url": url}
+
+    def list_roster_accounts(self):
+        db = self._db()
+        accounts, wb_counts = list_roster_accounts_enriched(db)
+        return {
+            "ok": True,
+            "accounts": accounts,
+            "writeback_counts": wb_counts,
+            "issues": db.list_roster_issues(),
+        }
+
+    def get_renewal_dashboard(self):
+        return {"ok": True, **get_renewal_dashboard(self._db())}
+
+    def mark_renewal_requested(self, user_id, target_expiry_date, note=""):
+        try:
+            req = mark_renewal_req(self._db(), user_id, target_expiry_date, note=note)
+            return {"ok": True, "request": req}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def cancel_renewal_request(self, user_id, target_expiry_date):
+        try:
+            cancel_renewal_req(self._db(), user_id, target_expiry_date)
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def list_writeback_status(self):
+        counts, items = get_writeback_summary(self._db())
+        return {"ok": True, "counts": counts, "items": items}
+
+    def retry_writeback(self, item_ids=None):
+        try:
+            summary = flush_writeback_queue(
+                self._db(),
+                self._roster_gateway(),
+                item_ids=item_ids,
+            )
+            counts, items = get_writeback_summary(self._db())
+            return {**summary, "counts": counts, "items": items}
+        except Exception as exc:
+            counts, items = get_writeback_summary(self._db())
+            return {
+                "ok": False,
+                "message": f"名簿への反映に失敗しました: {exc}",
+                "counts": counts,
+                "items": items,
+            }
+
+    def get_monthly_step1(self, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        self.target_ym = ym
+        return {"ok": True, **get_monthly_step1_state(self._db(), ym)}
+
+    def update_monthly_step1_account(self, target_ym, user_id, patch):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        data = patch if isinstance(patch, dict) else {}
+        try:
+            mc = set_monthly_account_flags(
+                self._db(),
+                ym,
+                user_id,
+                reserve_for_night=data.get("reserve_for_night"),
+                manual_excluded=data.get("manual_excluded"),
+            )
+            return {"ok": True, "item": mc}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def confirm_step1_reserve_decision(self, target_ym=None, decided=True):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            db = self._db()
+            state = get_monthly_step1_state(db, ym)
+            db.update_plan(
+                ym,
+                night_reserve_accounts=state["counts"]["reserved_night_accounts"],
+                step1_reserve_decided=1 if decided else 0,
+            )
+            return {"ok": True, **get_monthly_step1_state(db, ym)}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def run_limit_check_for_users(self, target_ym=None, user_ids=None, scope="monthly_step1"):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        t_ids = [str(u).strip() for u in (user_ids or []) if str(u).strip()]
+        if t_ids:
+            self._db().clear_tool_results_for_users("limit", ym, t_ids)
+        options = {
+            "target_ym": ym,
+            "target_user_ids": t_ids,
+            "limit_scope": "" if t_ids else str(scope or "monthly_step1"),
+        }
+        prep = self.prepare_run("tools/アカウント期限確認.py", options=options)
+        if not prep.get("ok"):
+            return prep
+        return self.run_tool("tools/アカウント期限確認.py", options=options)

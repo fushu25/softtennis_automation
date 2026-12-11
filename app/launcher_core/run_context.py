@@ -87,6 +87,8 @@ def resolve_run_context(
     target_ym=None,
     alloc_phase="all",
     confirm_win_mode="capture",
+    target_user_ids=None,
+    limit_scope="",
 ):
     if running:
         return {
@@ -159,6 +161,15 @@ def resolve_run_context(
                     "title": "アカウント未登録",
                     "message": "申込数取得に使う会員番号が未設定です。計画タブまたはアカウント台帳を設定してください。",
                 }
+        elif filename == "tools/アカウント期限確認.py":
+            roster_accounts = db.list_accounts(in_roster_only=True)
+            explicit_ids = [str(u).strip() for u in (target_user_ids or []) if str(u).strip()]
+            if not explicit_ids and not roster_accounts:
+                return {
+                    "ok": False,
+                    "title": "アカウント未登録",
+                    "message": "確認対象のアカウントがありません。「アカウント管理」で名簿を読み込んでください。",
+                }
         elif filename == "tools/抽選申し込み.py":
             plan = db.get_or_create_plan(resolved_ym)
             allocs = db.list_allocations(plan["id"], phase=resolved_phase)
@@ -188,6 +199,8 @@ def resolve_run_context(
         "effective_progress_title": effective_progress_title,
         "counts_mode": counts_mode if is_counts_tool(filename) else "",
         "mode_label": mode_label,
+        "target_user_ids": [str(u).strip() for u in (target_user_ids or []) if str(u).strip()],
+        "limit_scope": str(limit_scope or "").strip(),
     }
 
 
@@ -197,6 +210,20 @@ def apply_run_context_env(filename, context):
     os.environ["LOTTERY_DB_PATH"] = str(context.get("db_path", DEFAULT_DB_PATH))
     os.environ["LOTTERY_TARGET_YM"] = str(context.get("target_ym", default_target_ym()))
     os.environ["LOTTERY_ALLOC_PHASE"] = str(context.get("alloc_phase", "all"))
+    if filename == "tools/アカウント期限確認.py":
+        t_ids = context.get("target_user_ids") or []
+        if t_ids:
+            os.environ["LOTTERY_TARGET_USER_IDS"] = ",".join(t_ids)
+        else:
+            os.environ.pop("LOTTERY_TARGET_USER_IDS", None)
+        l_scope = context.get("limit_scope", "")
+        if l_scope:
+            os.environ["LOTTERY_LIMIT_SCOPE"] = l_scope
+        else:
+            os.environ.pop("LOTTERY_LIMIT_SCOPE", None)
+    else:
+        os.environ.pop("LOTTERY_TARGET_USER_IDS", None)
+        os.environ.pop("LOTTERY_LIMIT_SCOPE", None)
     if filename == "tools/当選確定.py":
         os.environ["LOTTERY_CONFIRM_WIN_MODE"] = str(context.get("confirm_win_mode", "capture"))
     else:

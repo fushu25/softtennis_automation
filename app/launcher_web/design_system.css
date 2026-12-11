@@ -1,0 +1,341 @@
+/* Court Ledger Design System — 共通トークン & コンポーネント基盤 */
+:root {
+  --bg-canvas: #f5f5f0;
+  --bg-subtle: #ecece5;
+  --bg-surface: #ffffff;
+  --bg-hover: #f2f4ee;
+  --bg-selected: #eef6f0;
+
+  --border: #dddcd3;
+  --border-strong: #c6c4b8;
+
+  --text-primary: #1a211c;
+  --text-secondary: #49544c;
+  --text-muted: #626e65;
+
+  --brand: #226643;
+  --brand-hover: #195034;
+  --brand-soft: #e6f2eb;
+  --brand-border: #b6d7c4;
+
+  --focus-ring: #1d56a5;
+
+  --success: #1d6f42;
+  --success-bg: #e7f4ec;
+  --success-border: #b7DFC5;
+
+  --warning: #9a5706;
+  --warning-bg: #fef4dd;
+  --warning-border: #edd08c;
+
+  --danger: #b42318;
+  --danger-bg: #fdecEb;
+  --danger-border: #f0b9b5;
+
+  --info: #1d56a5;
+  --info-bg: #eaf1fc;
+  --info-border: #bdd2f3;
+
+  --log-bg: #181c19;
+  --log-text: #e6e8e3;
+  --log-muted: #98a29a;
+
+  --shadow-sm: 0 1px 2px rgba(26, 33, 28, 0.05);
+  --shadow-md: 0 8px 24px rgba(26, 33, 28, 0.12);
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 13.5px;
+  --text-md: 15px;
+  --text-lg: 18px;
+  --text-xl: 22px;
+
+  --font-ui: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", "Noto Sans JP", sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  --ease-ui: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+::selection {
+  background: var(--brand-soft);
+  color: var(--text-primary);
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.tabular-nums {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 共通ボタン */
+.ds-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 6px 13px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1.25;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms var(--ease-ui), border-color 140ms var(--ease-ui), color 140ms var(--ease-ui);
+}
+
+.ds-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.ds-btn-sm {
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: var(--text-xs);
+}
+
+.ds-btn-lg {
+  min-height: 38px;
+  padding: 8px 16px;
+  font-size: var(--text-base);
+}
+
+.ds-btn-primary {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #ffffff;
+}
+
+.ds-btn-primary:hover:not(:disabled) {
+  background: var(--brand-hover);
+  border-color: var(--brand-hover);
+}
+
+.ds-btn-primary:disabled {
+  opacity: 1;
+  background: var(--bg-subtle);
+  border-color: var(--border);
+  color: var(--text-muted);
+}
+
+.ds-btn-secondary {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.ds-btn-secondary:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--text-muted);
+}
+
+.ds-btn-ghost {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--text-secondary);
+}
+
+.ds-btn-ghost:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.ds-btn-danger {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+
+.ds-btn-danger:hover:not(:disabled) {
+  background: #fadbd8;
+  border-color: #e49791;
+}
+
+/* 状態バッジ（1セル最大2個まで） */
+.ds-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.ds-badge-neutral {
+  background: var(--bg-subtle);
+  border-color: var(--border);
+  color: var(--text-secondary);
+}
+
+.ds-badge-ok {
+  background: var(--success-bg);
+  border-color: var(--success-border);
+  color: var(--success);
+}
+
+.ds-badge-warn {
+  background: var(--warning-bg);
+  border-color: var(--warning-border);
+  color: var(--warning);
+}
+
+.ds-badge-danger {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+
+.ds-badge-info {
+  background: var(--info-bg);
+  border-color: var(--info-border);
+  color: var(--info);
+}
+
+.ds-badge-brand {
+  background: var(--brand-soft);
+  border-color: var(--brand-border);
+  color: var(--brand);
+}
+
+/* サーフェス・パネル */
+.ds-panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+  box-shadow: var(--shadow-sm);
+}
+
+.ds-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+/* 通知・コールアウト（片側ラインのみにしない全周枠線） */
+.ds-callout {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.ds-callout-info {
+  background: var(--info-bg);
+  border-color: var(--info-border);
+  color: #16407a;
+}
+
+.ds-callout-warn {
+  background: var(--warning-bg);
+  border-color: var(--warning-border);
+  color: #784204;
+}
+
+.ds-callout-danger {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: #8f1b13;
+}
+
+.ds-callout-ok {
+  background: var(--success-bg);
+  border-color: var(--success-border);
+  color: #155331;
+}
+
+/* 共通テーブル */
+.ds-table-wrap {
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+
+/* 入力要素 */
+.ds-input,
+.ds-select {
+  min-height: 32px;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  line-height: 1.35;
+}
+
+.ds-input::placeholder {
+  color: var(--text-muted);
+}
+
+.ds-input:hover:not(:disabled),
+.ds-select:hover:not(:disabled) {
+  border-color: var(--text-muted);
+}
+
+.ds-icon {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.hidden {
+  display: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sqlite3
 import threading
 from contextlib import closing, contextmanager
@@ -186,8 +187,96 @@ class LocalDatabase:
 
                 CREATE INDEX IF NOT EXISTS idx_tool_progress_key
                     ON tool_progress (progress_key, id);
+
+                CREATE TABLE IF NOT EXISTS roster_sync_config (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    spreadsheet_id TEXT NOT NULL DEFAULT '',
+                    spreadsheet_title TEXT NOT NULL DEFAULT '',
+                    tab_name TEXT NOT NULL DEFAULT '',
+                    column_map_json TEXT NOT NULL DEFAULT '{}',
+                    last_loaded_at TEXT NOT NULL DEFAULT '',
+                    last_diff_json TEXT NOT NULL DEFAULT '{}',
+                    last_error TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT ''
+                );
+
+                CREATE TABLE IF NOT EXISTS roster_issues (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    issue_type TEXT NOT NULL,
+                    row_number INTEGER NOT NULL DEFAULT 0,
+                    user_id TEXT NOT NULL DEFAULT '',
+                    owner_name TEXT NOT NULL DEFAULT '',
+                    detail TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT ''
+                );
+
+                CREATE TABLE IF NOT EXISTS renewal_requests (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL,
+                    target_expiry_date TEXT NOT NULL,
+                    referrer_snapshot TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'requested',
+                    requested_at TEXT NOT NULL DEFAULT '',
+                    completed_at TEXT NOT NULL DEFAULT '',
+                    new_expiry_date TEXT NOT NULL DEFAULT '',
+                    note TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT '',
+                    UNIQUE(user_id, target_expiry_date)
+                );
+
+                CREATE TABLE IF NOT EXISTS monthly_account_checks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    target_ym TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    check_state TEXT NOT NULL DEFAULT 'unverified',
+                    reason TEXT NOT NULL DEFAULT '',
+                    expiry_date TEXT NOT NULL DEFAULT '',
+                    expiry_state TEXT NOT NULL DEFAULT 'unverified',
+                    penalty_status TEXT NOT NULL DEFAULT '',
+                    penalty_state TEXT NOT NULL DEFAULT 'unverified',
+                    login_state TEXT NOT NULL DEFAULT 'unverified',
+                    error_detail TEXT NOT NULL DEFAULT '',
+                    reserve_for_night INTEGER NOT NULL DEFAULT 0,
+                    manual_excluded INTEGER NOT NULL DEFAULT 0,
+                    checked_at TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT '',
+                    UNIQUE(target_ym, user_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_monthly_checks_ym
+                    ON monthly_account_checks (target_ym, check_state, user_id);
+
+                CREATE TABLE IF NOT EXISTS roster_writeback_queue (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL,
+                    field_name TEXT NOT NULL,
+                    old_sheet_value TEXT NOT NULL DEFAULT '',
+                    new_value TEXT NOT NULL DEFAULT '',
+                    source_checked_at TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    detail TEXT NOT NULL DEFAULT '',
+                    target_cell TEXT NOT NULL DEFAULT '',
+                    attempted_at TEXT NOT NULL DEFAULT '',
+                    synced_at TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT ''
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_writeback_status
+                    ON roster_writeback_queue (status, user_id, field_name);
                 """
             )
+            self._ensure_column(conn, "accounts", "referrer", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "accounts", "in_roster", "INTEGER NOT NULL DEFAULT 1")
+            self._ensure_column(conn, "accounts", "manual_excluded", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(conn, "accounts", "last_expiry_state", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "accounts", "last_penalty_state", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "accounts", "last_login_state", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "accounts", "last_check_error", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "accounts", "roster_baseline_json", "TEXT NOT NULL DEFAULT '{}'")
+            self._ensure_column(conn, "monthly_plans", "step1_reserve_decided", "INTEGER NOT NULL DEFAULT 0")
+            self._backfill_referrers_from_notes(conn)
+
             count = conn.execute("SELECT COUNT(*) FROM parks").fetchone()[0]
             if count == 0:
                 conn.executemany(
@@ -197,6 +286,28 @@ class LocalDatabase:
                     """,
                     DEFAULT_PARKS,
                 )
+
+    @staticmethod
+    def _ensure_column(conn, table, column, definition):
+        cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+    @staticmethod
+    def _backfill_referrers_from_notes(conn):
+        rows = conn.execute(
+            "SELECT user_id, notes FROM accounts WHERE referrer = '' AND notes LIKE '%紹介:%'"
+        ).fetchall()
+        for row in rows:
+            notes = str(row["notes"] or "")
+            m = re.search(r"紹介:\s*([^/\r\n]+)", notes)
+            if m:
+                ref = m.group(1).strip()
+                if ref:
+                    conn.execute(
+                        "UPDATE accounts SET referrer = ? WHERE user_id = ?",
+                        (ref, row["user_id"]),
+                    )
 
     def check_integrity(self):
         with self._connect() as conn:
@@ -294,11 +405,16 @@ class LocalDatabase:
             )
 
     # === Accounts ===
-    def list_accounts(self, active_only=False):
+    def list_accounts(self, active_only=False, in_roster_only=False):
         with self._connect() as conn:
-            sql = "SELECT * FROM accounts"
+            clauses = []
             if active_only:
-                sql += " WHERE active = 1"
+                clauses.append("active = 1")
+            if in_roster_only:
+                clauses.append("in_roster = 1")
+            sql = "SELECT * FROM accounts"
+            if clauses:
+                sql += " WHERE " + " AND ".join(clauses)
             sql += " ORDER BY sort_order ASC, user_id ASC"
             rows = conn.execute(sql).fetchall()
             return [dict(r) for r in rows]
@@ -330,6 +446,14 @@ class LocalDatabase:
         notes="",
         sort_order=None,
         last_checked_at=None,
+        referrer=None,
+        in_roster=None,
+        manual_excluded=None,
+        last_expiry_state=None,
+        last_penalty_state=None,
+        last_login_state=None,
+        last_check_error=None,
+        roster_baseline_json=None,
     ):
         uid = str(user_id).strip()
         if not uid:
@@ -337,7 +461,7 @@ class LocalDatabase:
         now = now_jst_iso()
         with self._connect() as conn:
             existing = conn.execute(
-                "SELECT sort_order, last_checked_at FROM accounts WHERE user_id = ?",
+                "SELECT * FROM accounts WHERE user_id = ?",
                 (uid,),
             ).fetchone()
             if sort_order is None:
@@ -350,18 +474,40 @@ class LocalDatabase:
                     resolved_order = max_order + 1
             else:
                 resolved_order = int(sort_order)
-            resolved_checked = (
-                last_checked_at
-                if last_checked_at is not None
-                else (existing["last_checked_at"] if existing is not None else "")
+
+            def _opt_str(val, col, default=""):
+                if val is not None:
+                    return str(val).strip()
+                return existing[col] if existing is not None else default
+
+            def _opt_int(val, col, default=0):
+                if val is not None:
+                    return int(bool(val))
+                return existing[col] if existing is not None else default
+
+            resolved_checked = _opt_str(last_checked_at, "last_checked_at", "")
+            resolved_referrer = _opt_str(referrer, "referrer", "")
+            resolved_in_roster = _opt_int(in_roster, "in_roster", 1)
+            resolved_manual_excluded = _opt_int(manual_excluded, "manual_excluded", 0)
+            resolved_exp_state = _opt_str(last_expiry_state, "last_expiry_state", "")
+            resolved_pen_state = _opt_str(last_penalty_state, "last_penalty_state", "")
+            resolved_login_state = _opt_str(last_login_state, "last_login_state", "")
+            resolved_err = _opt_str(last_check_error, "last_check_error", "")
+            resolved_baseline = (
+                str(roster_baseline_json)
+                if roster_baseline_json is not None
+                else (existing["roster_baseline_json"] if existing is not None else "{}")
             )
             conn.execute(
                 """
                 INSERT INTO accounts (
                     user_id, owner_name, password, active, reserve_for_night,
-                    penalty_status, expiry_date, last_checked_at, sort_order, notes, updated_at
+                    penalty_status, expiry_date, last_checked_at, sort_order, notes,
+                    referrer, in_roster, manual_excluded,
+                    last_expiry_state, last_penalty_state, last_login_state,
+                    last_check_error, roster_baseline_json, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(user_id) DO UPDATE SET
                     owner_name=excluded.owner_name,
                     password=excluded.password,
@@ -372,6 +518,14 @@ class LocalDatabase:
                     last_checked_at=excluded.last_checked_at,
                     sort_order=excluded.sort_order,
                     notes=excluded.notes,
+                    referrer=excluded.referrer,
+                    in_roster=excluded.in_roster,
+                    manual_excluded=excluded.manual_excluded,
+                    last_expiry_state=excluded.last_expiry_state,
+                    last_penalty_state=excluded.last_penalty_state,
+                    last_login_state=excluded.last_login_state,
+                    last_check_error=excluded.last_check_error,
+                    roster_baseline_json=excluded.roster_baseline_json,
                     updated_at=excluded.updated_at
                 """,
                 (
@@ -382,9 +536,17 @@ class LocalDatabase:
                     int(bool(reserve_for_night)),
                     str(penalty_status or "").strip(),
                     str(expiry_date or "").strip(),
-                    str(resolved_checked or "").strip(),
+                    resolved_checked,
                     resolved_order,
                     str(notes or "").strip(),
+                    resolved_referrer,
+                    resolved_in_roster,
+                    resolved_manual_excluded,
+                    resolved_exp_state,
+                    resolved_pen_state,
+                    resolved_login_state,
+                    resolved_err,
+                    resolved_baseline,
                     now,
                 ),
             )
@@ -406,8 +568,16 @@ class LocalDatabase:
                     penalty_status=item.get("penalty_status", existing["penalty_status"]),
                     expiry_date=item.get("expiry_date", existing["expiry_date"]),
                     notes=item.get("notes", existing["notes"]),
-                    sort_order=existing["sort_order"],
+                    sort_order=item.get("sort_order", existing["sort_order"]),
                     last_checked_at=item.get("last_checked_at", existing["last_checked_at"]),
+                    referrer=item.get("referrer", existing.get("referrer", "")),
+                    in_roster=item.get("in_roster", existing.get("in_roster", 1)),
+                    manual_excluded=item.get("manual_excluded", existing.get("manual_excluded", 0)),
+                    last_expiry_state=item.get("last_expiry_state", existing.get("last_expiry_state", "")),
+                    last_penalty_state=item.get("last_penalty_state", existing.get("last_penalty_state", "")),
+                    last_login_state=item.get("last_login_state", existing.get("last_login_state", "")),
+                    last_check_error=item.get("last_check_error", existing.get("last_check_error", "")),
+                    roster_baseline_json=item.get("roster_baseline_json", existing.get("roster_baseline_json", "{}")),
                 )
             else:
                 self.upsert_account(
@@ -421,6 +591,14 @@ class LocalDatabase:
                     notes=item.get("notes", ""),
                     sort_order=item.get("sort_order"),
                     last_checked_at=item.get("last_checked_at", ""),
+                    referrer=item.get("referrer", ""),
+                    in_roster=item.get("in_roster", 1),
+                    manual_excluded=item.get("manual_excluded", 0),
+                    last_expiry_state=item.get("last_expiry_state", ""),
+                    last_penalty_state=item.get("last_penalty_state", ""),
+                    last_login_state=item.get("last_login_state", ""),
+                    last_check_error=item.get("last_check_error", ""),
+                    roster_baseline_json=item.get("roster_baseline_json", "{}"),
                 )
             imported += 1
         return imported
@@ -499,6 +677,7 @@ class LocalDatabase:
             "extra_votes_buffer": int,
             "counts_login_user_id": str,
             "counts_login_password": str,
+            "step1_reserve_decided": int,
         }
         updates = {}
         for key, caster in allowed.items():
@@ -813,6 +992,17 @@ class LocalDatabase:
                     (str(tool_key),),
                 )
 
+    def clear_tool_results_for_users(self, tool_key, target_ym, user_ids):
+        uids = [str(u).strip() for u in (user_ids or []) if str(u).strip()]
+        if not uids:
+            return
+        placeholders = ", ".join("?" for _ in uids)
+        with self._connect() as conn:
+            conn.execute(
+                f"DELETE FROM tool_results WHERE tool_key = ? AND target_ym = ? AND user_id IN ({placeholders})",
+                [str(tool_key), str(target_ym or ""), *uids],
+            )
+
     def load_progress_rows(self, progress_key):
         with self._connect() as conn:
             rows = conn.execute(
@@ -836,3 +1026,462 @@ class LocalDatabase:
                 "DELETE FROM tool_progress WHERE progress_key = ?",
                 (str(progress_key),),
             )
+
+    # === Fixed Roster Sync Config & Issues ===
+    def get_roster_sync_config(self):
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM roster_sync_config WHERE id = 1").fetchone()
+            if row:
+                return dict(row)
+            return {
+                "id": 1,
+                "spreadsheet_id": "",
+                "spreadsheet_title": "",
+                "tab_name": "",
+                "column_map_json": "{}",
+                "last_loaded_at": "",
+                "last_diff_json": "{}",
+                "last_error": "",
+                "updated_at": "",
+            }
+
+    def save_roster_sync_config(self, **fields):
+        current = self.get_roster_sync_config()
+        allowed = {
+            "spreadsheet_id",
+            "spreadsheet_title",
+            "tab_name",
+            "column_map_json",
+            "last_loaded_at",
+            "last_diff_json",
+            "last_error",
+        }
+        for key in allowed:
+            if key in fields and fields[key] is not None:
+                current[key] = str(fields[key])
+        now = now_jst_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO roster_sync_config (
+                    id, spreadsheet_id, spreadsheet_title, tab_name,
+                    column_map_json, last_loaded_at, last_diff_json, last_error, updated_at
+                )
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    spreadsheet_id=excluded.spreadsheet_id,
+                    spreadsheet_title=excluded.spreadsheet_title,
+                    tab_name=excluded.tab_name,
+                    column_map_json=excluded.column_map_json,
+                    last_loaded_at=excluded.last_loaded_at,
+                    last_diff_json=excluded.last_diff_json,
+                    last_error=excluded.last_error,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    current["spreadsheet_id"],
+                    current["spreadsheet_title"],
+                    current["tab_name"],
+                    current["column_map_json"],
+                    current["last_loaded_at"],
+                    current["last_diff_json"],
+                    current["last_error"],
+                    now,
+                ),
+            )
+            return dict(conn.execute("SELECT * FROM roster_sync_config WHERE id = 1").fetchone())
+
+    def replace_roster_issues(self, issues):
+        now = now_jst_iso()
+        with self._connect() as conn:
+            conn.execute("DELETE FROM roster_issues")
+            for issue in issues or []:
+                conn.execute(
+                    """
+                    INSERT INTO roster_issues (
+                        issue_type, row_number, user_id, owner_name, detail, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(issue.get("issue_type", "")),
+                        int(issue.get("row_number", 0) or 0),
+                        str(issue.get("user_id", "")),
+                        str(issue.get("owner_name", "")),
+                        str(issue.get("detail", "")),
+                        str(issue.get("created_at") or now),
+                    ),
+                )
+
+    def list_roster_issues(self):
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM roster_issues ORDER BY row_number ASC, id ASC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def count_pending_allocations_for_users(self, user_ids, target_ym=None):
+        uids = [str(u).strip() for u in (user_ids or []) if str(u).strip()]
+        if not uids:
+            return []
+        placeholders = ", ".join("?" for _ in uids)
+        with self._connect() as conn:
+            sql = (
+                "SELECT mp.target_ym, a.user_id, COUNT(*) AS alloc_count "
+                "FROM allocations a "
+                "JOIN monthly_plans mp ON mp.id = a.plan_id "
+                f"WHERE a.user_id IN ({placeholders})"
+            )
+            params = list(uids)
+            if target_ym:
+                sql += " AND mp.target_ym = ?"
+                params.append(str(target_ym).strip())
+            sql += " GROUP BY mp.target_ym, a.user_id ORDER BY mp.target_ym DESC, a.user_id ASC"
+            rows = conn.execute(sql, params).fetchall()
+            return [dict(r) for r in rows]
+
+    # === Renewal Requests ===
+    def upsert_renewal_request(
+        self,
+        user_id,
+        target_expiry_date,
+        *,
+        referrer_snapshot="",
+        status="requested",
+        note="",
+        requested_at=None,
+        completed_at="",
+        new_expiry_date="",
+    ):
+        uid = str(user_id).strip()
+        exp = str(target_expiry_date).strip()
+        if not uid or not exp:
+            raise ValueError("会員番号と対象有効期限は必須です。")
+        now = now_jst_iso()
+        req_at = requested_at if requested_at is not None else now
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM renewal_requests WHERE user_id = ? AND target_expiry_date = ?",
+                (uid, exp),
+            ).fetchone()
+            if existing and existing["requested_at"]:
+                req_at = existing["requested_at"]
+            conn.execute(
+                """
+                INSERT INTO renewal_requests (
+                    user_id, target_expiry_date, referrer_snapshot, status,
+                    requested_at, completed_at, new_expiry_date, note, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, target_expiry_date) DO UPDATE SET
+                    referrer_snapshot=excluded.referrer_snapshot,
+                    status=excluded.status,
+                    completed_at=excluded.completed_at,
+                    new_expiry_date=excluded.new_expiry_date,
+                    note=excluded.note,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    uid,
+                    exp,
+                    str(referrer_snapshot or ""),
+                    str(status or "requested"),
+                    req_at,
+                    str(completed_at or ""),
+                    str(new_expiry_date or ""),
+                    str(note or ""),
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM renewal_requests WHERE user_id = ? AND target_expiry_date = ?",
+                (uid, exp),
+            ).fetchone()
+            return dict(row)
+
+    def list_renewal_requests(self, user_id=None):
+        with self._connect() as conn:
+            if user_id is not None:
+                rows = conn.execute(
+                    "SELECT * FROM renewal_requests WHERE user_id = ? ORDER BY updated_at DESC, id DESC",
+                    (str(user_id).strip(),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM renewal_requests ORDER BY updated_at DESC, id DESC"
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    def cancel_renewal_request(self, user_id, target_expiry_date):
+        uid = str(user_id).strip()
+        exp = str(target_expiry_date).strip()
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM renewal_requests WHERE user_id = ? AND target_expiry_date = ?",
+                (uid, exp),
+            )
+
+    def complete_renewal_request(self, user_id, target_expiry_date, new_expiry_date):
+        now = now_jst_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE renewal_requests
+                SET status = 'completed',
+                    completed_at = ?,
+                    new_expiry_date = ?,
+                    updated_at = ?
+                WHERE user_id = ? AND target_expiry_date = ?
+                """,
+                (
+                    now,
+                    str(new_expiry_date or ""),
+                    now,
+                    str(user_id).strip(),
+                    str(target_expiry_date).strip(),
+                ),
+            )
+
+    # === Monthly Step 1 Account Checks ===
+    def ensure_monthly_checks(self, target_ym):
+        ym = str(target_ym or "").strip() or default_target_ym()
+        now = now_jst_iso()
+        with self._connect() as conn:
+            roster_accounts = conn.execute(
+                "SELECT user_id, reserve_for_night, manual_excluded FROM accounts WHERE in_roster = 1"
+            ).fetchall()
+            for acc in roster_accounts:
+                conn.execute(
+                    """
+                    INSERT INTO monthly_account_checks (
+                        target_ym, user_id, check_state, reason,
+                        expiry_date, expiry_state, penalty_status, penalty_state,
+                        login_state, error_detail, reserve_for_night, manual_excluded,
+                        checked_at, updated_at
+                    )
+                    VALUES (?, ?, 'unverified', '今月は未確認', '', 'unverified', '', 'unverified', 'unverified', '', ?, ?, '', ?)
+                    ON CONFLICT(target_ym, user_id) DO NOTHING
+                    """,
+                    (
+                        ym,
+                        acc["user_id"],
+                        int(bool(acc["reserve_for_night"])),
+                        int(bool(acc["manual_excluded"])),
+                        now,
+                    ),
+                )
+
+    def list_monthly_checks(self, target_ym):
+        ym = str(target_ym or "").strip() or default_target_ym()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT mc.*, a.owner_name, a.referrer, a.in_roster, a.active,
+                       a.expiry_date AS current_account_expiry,
+                       a.penalty_status AS current_account_penalty,
+                       a.last_checked_at AS account_last_checked_at,
+                       a.sort_order
+                FROM monthly_account_checks mc
+                JOIN accounts a ON a.user_id = mc.user_id
+                WHERE mc.target_ym = ? AND a.in_roster = 1
+                ORDER BY a.sort_order ASC, a.user_id ASC
+                """,
+                (ym,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_monthly_check(self, target_ym, user_id):
+        ym = str(target_ym or "").strip() or default_target_ym()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM monthly_account_checks WHERE target_ym = ? AND user_id = ?",
+                (ym, str(user_id).strip()),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def upsert_monthly_check(self, target_ym, user_id, **fields):
+        ym = str(target_ym or "").strip() or default_target_ym()
+        uid = str(user_id).strip()
+        if not uid:
+            raise ValueError("会員番号は必須です。")
+        now = now_jst_iso()
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM monthly_account_checks WHERE target_ym = ? AND user_id = ?",
+                (ym, uid),
+            ).fetchone()
+            if existing is None:
+                acc = conn.execute(
+                    "SELECT reserve_for_night, manual_excluded FROM accounts WHERE user_id = ?",
+                    (uid,),
+                ).fetchone()
+                base = {
+                    "check_state": "unverified",
+                    "reason": "今月は未確認",
+                    "expiry_date": "",
+                    "expiry_state": "unverified",
+                    "penalty_status": "",
+                    "penalty_state": "unverified",
+                    "login_state": "unverified",
+                    "error_detail": "",
+                    "reserve_for_night": int(bool(acc["reserve_for_night"])) if acc else 0,
+                    "manual_excluded": int(bool(acc["manual_excluded"])) if acc else 0,
+                    "checked_at": "",
+                }
+            else:
+                base = dict(existing)
+
+            for key in (
+                "check_state",
+                "reason",
+                "expiry_date",
+                "expiry_state",
+                "penalty_status",
+                "penalty_state",
+                "login_state",
+                "error_detail",
+                "checked_at",
+            ):
+                if key in fields and fields[key] is not None:
+                    base[key] = str(fields[key])
+            for key in ("reserve_for_night", "manual_excluded"):
+                if key in fields and fields[key] is not None:
+                    base[key] = int(bool(fields[key]))
+
+            conn.execute(
+                """
+                INSERT INTO monthly_account_checks (
+                    target_ym, user_id, check_state, reason,
+                    expiry_date, expiry_state, penalty_status, penalty_state,
+                    login_state, error_detail, reserve_for_night, manual_excluded,
+                    checked_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(target_ym, user_id) DO UPDATE SET
+                    check_state=excluded.check_state,
+                    reason=excluded.reason,
+                    expiry_date=excluded.expiry_date,
+                    expiry_state=excluded.expiry_state,
+                    penalty_status=excluded.penalty_status,
+                    penalty_state=excluded.penalty_state,
+                    login_state=excluded.login_state,
+                    error_detail=excluded.error_detail,
+                    reserve_for_night=excluded.reserve_for_night,
+                    manual_excluded=excluded.manual_excluded,
+                    checked_at=excluded.checked_at,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    ym,
+                    uid,
+                    base["check_state"],
+                    base["reason"],
+                    base["expiry_date"],
+                    base["expiry_state"],
+                    base["penalty_status"],
+                    base["penalty_state"],
+                    base["login_state"],
+                    base["error_detail"],
+                    int(bool(base["reserve_for_night"])),
+                    int(bool(base["manual_excluded"])),
+                    base["checked_at"],
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM monthly_account_checks WHERE target_ym = ? AND user_id = ?",
+                (ym, uid),
+            ).fetchone()
+            return dict(row)
+
+    # === Roster Write-Back Queue ===
+    def enqueue_writeback(self, user_id, field_name, old_sheet_value, new_value, source_checked_at=""):
+        uid = str(user_id).strip()
+        fname = str(field_name).strip()
+        if fname not in {"expiry_date", "penalty_status"}:
+            raise ValueError(f"不正な書き戻し項目です: {fname}")
+        now = now_jst_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE roster_writeback_queue
+                SET status = 'superseded', updated_at = ?
+                WHERE user_id = ? AND field_name = ?
+                  AND status IN ('pending', 'conflict', 'permission_denied', 'uncertain', 'failed')
+                """,
+                (now, uid, fname),
+            )
+            cur = conn.execute(
+                """
+                INSERT INTO roster_writeback_queue (
+                    user_id, field_name, old_sheet_value, new_value,
+                    source_checked_at, status, detail, target_cell,
+                    attempted_at, synced_at, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, 'pending', '名簿への反映待ち', '', '', '', ?, ?)
+                """,
+                (
+                    uid,
+                    fname,
+                    str(old_sheet_value or ""),
+                    str(new_value or ""),
+                    str(source_checked_at or now),
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM roster_writeback_queue WHERE id = ?",
+                (cur.lastrowid,),
+            ).fetchone()
+            return dict(row)
+
+    def list_writeback_items(self, status=None, include_superseded=False):
+        with self._connect() as conn:
+            sql = (
+                "SELECT w.*, COALESCE(a.owner_name, '') AS owner_name "
+                "FROM roster_writeback_queue w "
+                "LEFT JOIN accounts a ON a.user_id = w.user_id"
+            )
+            clauses = []
+            params = []
+            if status is not None:
+                if isinstance(status, (list, tuple, set)):
+                    sts = [str(s) for s in status]
+                    placeholders = ", ".join("?" for _ in sts)
+                    clauses.append(f"w.status IN ({placeholders})")
+                    params.extend(sts)
+                else:
+                    clauses.append("w.status = ?")
+                    params.append(str(status))
+            elif not include_superseded:
+                clauses.append("w.status != 'superseded'")
+            if clauses:
+                sql += " WHERE " + " AND ".join(clauses)
+            sql += " ORDER BY w.id DESC"
+            rows = conn.execute(sql, params).fetchall()
+            return [dict(r) for r in rows]
+
+    def update_writeback_item(self, item_id, **fields):
+        allowed = {
+            "old_sheet_value",
+            "new_value",
+            "status",
+            "detail",
+            "target_cell",
+            "attempted_at",
+            "synced_at",
+        }
+        updates = {k: str(v or "") for k, v in fields.items() if k in allowed and v is not None}
+        if not updates:
+            return None
+        updates["updated_at"] = now_jst_iso()
+        assignments = ", ".join(f"{k} = ?" for k in updates)
+        params = list(updates.values()) + [int(item_id)]
+        with self._connect() as conn:
+            conn.execute(f"UPDATE roster_writeback_queue SET {assignments} WHERE id = ?", params)
+            row = conn.execute(
+                "SELECT * FROM roster_writeback_queue WHERE id = ?",
+                (int(item_id),),
+            ).fetchone()
+            return dict(row) if row else None

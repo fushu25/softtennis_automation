@@ -3,6 +3,7 @@
 import os
 from datetime import datetime
 
+from core.account_management import parse_expiry_date, record_site_verification
 from core.local_db import LocalDatabase, default_target_ym, now_jst_iso
 
 
@@ -130,24 +131,96 @@ class LocalDBStorageClient:
     def _progress_key(self):
         return f"{self.tool_key}:{self.target_ym}"
 
-    def _sync_account_limit_from_rows(self, rows):
+    def _sync_account_limit_from_rows(self, rows, *, target_ym=None):
         if self.tool_key != "limit":
             return
+        ym = target_ym or self.target_ym
         for row in rows:
             if not row:
                 continue
             user_id = str(row[0]).strip()
             if not user_id:
                 continue
-            penalty = str(row[1]).strip() if len(row) > 1 else ""
-            expiry = str(row[2]).strip() if len(row) > 2 else ""
-            if penalty == "ログイン不可" and not expiry:
-                existing = self.db.get_account(user_id)
-                if existing:
-                    expiry = existing.get("expiry_date", "")
-            self.db.update_account_limit(user_id, penalty, expiry)
+            raw_penalty = str(row[1]).strip() if len(row) > 1 else ""
+            raw_expiry = str(row[2]).strip() if len(row) > 2 else ""
+
+            existing_mc = self.db.get_monthly_check(ym, user_id)
+            if existing_mc and existing_mc.get("checked_at"):
+                # append_progress_rows で既に今回の確認結果を記録済みの場合は二重キューを防ぐ。
+                same_pen = str(existing_mc.get("penalty_status", "") or "").strip() == raw_penalty
+                same_exp = str(existing_mc.get("expiry_date", "") or "").strip() == raw_expiry
+                if same_pen and same_exp and existing_mc.get("login_state") == "ok":
+                    continue
+
+            if raw_penalty == "ERROR":
+                record_site_verification(
+                    self.db,
+                    user_id,
+                    target_ym=ym,
+                    login_state="error",
+                    expiry_state="failed",
+                    penalty_state="failed",
+                    error_detail="確認中にエラーが発生しました",
+                )
+                continue
+
+            if not raw_expiry and (
+                raw_penalty == "ログイン不可"
+                or "誤っています" in raw_penalty
+                or "利用者番号は無効" in raw_penalty
+            ):
+                record_site_verification(
+                    self.db,
+                    user_id,
+                    target_ym=ym,
+                    login_state="login_failed",
+                    expiry_state="unverified",
+                    penalty_state="unverified",
+                    error_detail=raw_penalty,
+                )
+                continue
+
+            parsed_exp = parse_expiry_date(raw_expiry)
+            expiry_state = "ok" if parsed_exp is not None else "failed"
+            # LimitBrowser がページ到達して返した "" は「停止なし」だが、表読取失敗時は両方空になり得る。
+            penalty_state = "ok"
+            error_detail = ""
+            if expiry_state != "ok":
+                error_detail = "有効期限を読み取れませんでした（要確認）"
+                if not raw_penalty:
+                    penalty_state = "failed"
+                    error_detail = "期限・ペナルティ画面の読み取りに失敗しました"
+
+            record_site_verification(
+                self.db,
+                user_id,
+                target_ym=ym,
+                login_state="ok",
+                expiry_state=expiry_state,
+                expiry_value=raw_expiry,
+                penalty_state=penalty_state,
+                penalty_value=raw_penalty,
+                error_detail=error_detail,
+            )
 
     def read_input_rows(self):
+        if self.tool_key == "limit":
+            explicit_raw = os.getenv("LOTTERY_TARGET_USER_IDS", "").strip()
+            if explicit_raw:
+                uids = [u.strip() for u in explicit_raw.split(",") if u.strip()]
+                return [[uid] for uid in uids]
+            scope = os.getenv("LOTTERY_LIMIT_SCOPE", "").strip().lower()
+            if scope == "monthly_step1":
+                self.db.ensure_monthly_checks(self.target_ym)
+                checks = self.db.list_monthly_checks(self.target_ym)
+                return [
+                    [c["user_id"]]
+                    for c in checks
+                    if c.get("check_state") in {"unverified", "needs_review"}
+                    and not int(c.get("manual_excluded", 0) or 0)
+                ]
+            accounts = self.db.list_accounts(in_roster_only=True)
+            return [[acc["user_id"]] for acc in accounts]
         if self.tool_key == "apply":
             plan = self.db.get_or_create_plan(self.target_ym)
             allocs = self.db.list_allocations(plan["id"], phase=self.alloc_phase)
@@ -232,6 +305,10 @@ class LocalDBStorageClient:
 
     def append_progress_rows(self, rows, header=None):
         self.db.append_progress_rows(self._progress_key(), rows)
+        if self.tool_key == "limit" and rows:
+            # 行番号付き [row_index, user_id, penalty, expiry] から本体を取り出して即時保存する。
+            stripped = [list(r[1:]) if len(r) > 1 else list(r) for r in rows]
+            self._sync_account_limit_from_rows(stripped)
 
     def delete_progress_sheet(self):
         self.db.clear_progress_rows(self._progress_key())

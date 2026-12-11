@@ -134,6 +134,11 @@ def check_v2_behavior():
     print(result.stdout.strip())
 
 
+def check_account_management_behavior():
+    result = run([sys.executable, "-B", "app/scripts/check_account_management.py"])
+    print(result.stdout.strip())
+
+
 def check_generated_files():
     findings = []
     for directory, subdirs, files in os.walk(ROOT_DIR):
@@ -194,6 +199,7 @@ def check_root_layout():
 def check_web_assets():
     required = [
         ROOT_DIR / "app" / "launcher_web" / "index.html",
+        ROOT_DIR / "app" / "launcher_web" / "design_system.css",
         ROOT_DIR / "app" / "launcher_web" / "style.css",
         ROOT_DIR / "app" / "launcher_web" / "app.js",
     ]
@@ -241,6 +247,7 @@ def main():
         ("core behavior", check_core_behavior),
         ("result behavior", check_result_behavior),
         ("v2 behavior", check_v2_behavior),
+        ("account management behavior", check_account_management_behavior),
         ("lifecycle behavior", check_lifecycle_behavior),
         ("run-tool missing file", check_run_tool_missing_file),
         ("generated files", check_generated_files),
