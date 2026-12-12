@@ -4,6 +4,7 @@ import os
 from datetime import datetime
 
 from core.account_management import parse_expiry_date, record_site_verification
+from core.court_planning import save_park_counts_for_month
 from core.local_db import LocalDatabase, default_target_ym, now_jst_iso
 
 
@@ -340,8 +341,9 @@ class LocalCountsStorageClient:
 
     def get_target_dates(self, mode):
         plan = self.db.get_or_create_plan(self.target_ym)
-        days = self.db.list_plan_days(plan["id"])
-        dates = [d["play_date"] for d in days if d.get("play_date")]
+        day_dates = {d["play_date"] for d in self.db.list_plan_days(plan["id"]) if d.get("play_date")}
+        ev_dates_tbl = {e["play_date"] for e in self.db.list_plan_events(plan["id"]) if e.get("play_date")}
+        dates = sorted(day_dates | ev_dates_tbl)
         evening_dates = dates if mode in {"evening", "both"} else []
         night_dates = dates if mode in {"night", "both"} else []
         return evening_dates, night_dates
@@ -350,6 +352,10 @@ class LocalCountsStorageClient:
         from tools.counts_support import md_key, parse_md
 
         plan = self.db.get_or_create_plan(self.target_ym)
+        try:
+            ym_year, ym_month = (int(x) for x in str(self.target_ym).split("-", 1))
+        except Exception:
+            ym_year, ym_month = None, None
 
         def _to_int_or_none(value):
             if value is None or value == missing_label or value == "":
@@ -360,18 +366,43 @@ class LocalCountsStorageClient:
                 return None
 
         def _save_phase(phase, date_values):
+            park_records = []
             for raw_date in date_values:
                 md = parse_md(raw_date)
                 if not md:
                     continue
+                if ym_month is not None and md[0] != ym_month:
+                    continue
                 key = md_key(*md)
+                s17 = _to_int_or_none(sarue_counts.get(f"{key}_1700"))
+                s19 = _to_int_or_none(sarue_counts.get(f"{key}_1900"))
+                h17 = _to_int_or_none(hikari_counts.get(f"{key}_1700"))
+                h19 = _to_int_or_none(hikari_counts.get(f"{key}_1900"))
                 counts = {
-                    "sarue_17": _to_int_or_none(sarue_counts.get(f"{key}_1700")),
-                    "sarue_19": _to_int_or_none(sarue_counts.get(f"{key}_1900")),
-                    "hikari_17": _to_int_or_none(hikari_counts.get(f"{key}_1700")),
-                    "hikari_19": _to_int_or_none(hikari_counts.get(f"{key}_1900")),
+                    "sarue_17": s17,
+                    "sarue_19": s19,
+                    "hikari_17": h17,
+                    "hikari_19": h19,
                 }
-                self.db.save_day_counts(plan["id"], raw_date, phase, counts)
+                if ym_year is not None and len(str(raw_date)) >= 10:
+                    self.db.save_day_counts(plan["id"], raw_date, phase, counts)
+                for pk, sr, val in (
+                    ("sarue", 5, s17),
+                    ("sarue", 6, s19),
+                    ("hikari", 5, h17),
+                    ("hikari", 6, h19),
+                ):
+                    park_records.append(
+                        {
+                            "play_date": raw_date,
+                            "park_code": pk,
+                            "slot_row": sr,
+                            "total_count": val,
+                            "fetch_status": "ok" if val is not None else "failed",
+                        }
+                    )
+            if park_records:
+                save_park_counts_for_month(self.db, self.target_ym, phase, park_records)
 
         if mode in {"evening", "both"}:
             _save_phase("evening", evening_dates)

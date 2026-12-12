@@ -231,7 +231,8 @@ def parse_usedate_counts(html):
             else:
                 cell_text = cell.get_text(" ", strip=True)
                 m = re.search(r"(\d+)", cell_text)
-                counts[f"{md}_{stime}"] = int(m.group(1)) if m else 0
+                if m:
+                    counts[f"{md}_{stime}"] = int(m.group(1))
     return counts, set(header_dates)
 
 

@@ -264,6 +264,62 @@ class LocalDatabase:
 
                 CREATE INDEX IF NOT EXISTS idx_writeback_status
                     ON roster_writeback_queue (status, user_id, field_name);
+
+                CREATE TABLE IF NOT EXISTS plan_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    plan_id INTEGER NOT NULL REFERENCES monthly_plans(id) ON DELETE CASCADE,
+                    play_date TEXT NOT NULL,
+                    event_type TEXT NOT NULL DEFAULT '通常練習',
+                    selected_park_code TEXT NOT NULL DEFAULT '',
+                    desired_courts_17 INTEGER NOT NULL DEFAULT 3,
+                    desired_courts_19 INTEGER NOT NULL DEFAULT 1,
+                    memo TEXT NOT NULL DEFAULT '',
+                    legacy_plan_day_id INTEGER,
+                    created_at TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT ''
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_plan_events_plan_date
+                    ON plan_events (plan_id, play_date, id);
+
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_plan_events_legacy_id
+                    ON plan_events (plan_id, legacy_plan_day_id)
+                    WHERE legacy_plan_day_id IS NOT NULL;
+
+                CREATE TABLE IF NOT EXISTS plan_slot_votes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    plan_id INTEGER NOT NULL REFERENCES monthly_plans(id) ON DELETE CASCADE,
+                    play_date TEXT NOT NULL,
+                    park_code TEXT NOT NULL,
+                    slot_row INTEGER NOT NULL,
+                    planned_votes INTEGER,
+                    source TEXT NOT NULL DEFAULT '',
+                    votes_updated_at TEXT NOT NULL DEFAULT '',
+                    saved_votes INTEGER,
+                    needs_reconfirm INTEGER NOT NULL DEFAULT 0,
+                    reconfirm_reason TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT '',
+                    UNIQUE(plan_id, play_date, park_code, slot_row)
+                );
+
+                CREATE TABLE IF NOT EXISTS plan_park_counts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    plan_id INTEGER NOT NULL REFERENCES monthly_plans(id) ON DELETE CASCADE,
+                    target_ym TEXT NOT NULL,
+                    play_date TEXT NOT NULL,
+                    park_code TEXT NOT NULL,
+                    slot_row INTEGER NOT NULL,
+                    phase TEXT NOT NULL DEFAULT 'evening',
+                    total_count INTEGER,
+                    fetch_status TEXT NOT NULL DEFAULT 'unfetched',
+                    fetched_at TEXT NOT NULL DEFAULT '',
+                    prev_total_count INTEGER,
+                    prev_fetched_at TEXT NOT NULL DEFAULT '',
+                    site_total_courts INTEGER,
+                    error_detail TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT '',
+                    UNIQUE(plan_id, play_date, park_code, slot_row, phase)
+                );
                 """
             )
             self._ensure_column(conn, "accounts", "referrer", "TEXT NOT NULL DEFAULT ''")
@@ -275,6 +331,8 @@ class LocalDatabase:
             self._ensure_column(conn, "accounts", "last_check_error", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "accounts", "roster_baseline_json", "TEXT NOT NULL DEFAULT '{}'")
             self._ensure_column(conn, "monthly_plans", "step1_reserve_decided", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(conn, "monthly_plans", "plan_version", "INTEGER NOT NULL DEFAULT 1")
+            self._ensure_column(conn, "monthly_plans", "step2_handoff_json", "TEXT NOT NULL DEFAULT '{}'")
             self._backfill_referrers_from_notes(conn)
 
             count = conn.execute("SELECT COUNT(*) FROM parks").fetchone()[0]
@@ -678,6 +736,8 @@ class LocalDatabase:
             "counts_login_user_id": str,
             "counts_login_password": str,
             "step1_reserve_decided": int,
+            "plan_version": int,
+            "step2_handoff_json": str,
         }
         updates = {}
         for key, caster in allowed.items():
@@ -1485,3 +1545,297 @@ class LocalDatabase:
                 (int(item_id),),
             ).fetchone()
             return dict(row) if row else None
+
+    # === Step 2 Multi-Event Planning Tables ===
+    def list_plan_events(self, plan_id):
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM plan_events WHERE plan_id = ? ORDER BY play_date ASC, id ASC",
+                (int(plan_id),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_plan_event(self, event_id):
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM plan_events WHERE id = ?",
+                (int(event_id),),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def create_plan_event(
+        self,
+        plan_id,
+        play_date,
+        *,
+        event_type="通常練習",
+        selected_park_code="",
+        desired_courts_17=3,
+        desired_courts_19=1,
+        memo="",
+        legacy_plan_day_id=None,
+    ):
+        now = now_jst_iso()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO plan_events (
+                    plan_id, play_date, event_type, selected_park_code,
+                    desired_courts_17, desired_courts_19, memo,
+                    legacy_plan_day_id, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(plan_id),
+                    str(play_date).strip(),
+                    str(event_type or "通常練習").strip() or "通常練習",
+                    str(selected_park_code or "").strip(),
+                    int(desired_courts_17 if desired_courts_17 is not None else 3),
+                    int(desired_courts_19 if desired_courts_19 is not None else 1),
+                    str(memo or "").strip(),
+                    int(legacy_plan_day_id) if legacy_plan_day_id is not None else None,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM plan_events WHERE id = ?",
+                (cur.lastrowid,),
+            ).fetchone()
+            return dict(row)
+
+    def update_plan_event(self, event_id, **fields):
+        allowed = {
+            "play_date": str,
+            "event_type": str,
+            "selected_park_code": str,
+            "desired_courts_17": int,
+            "desired_courts_19": int,
+            "memo": str,
+        }
+        updates = {}
+        for k, caster in allowed.items():
+            if k in fields and fields[k] is not None:
+                val = fields[k]
+                updates[k] = caster(val).strip() if caster is str else int(val)
+        if not updates:
+            return self.get_plan_event(event_id)
+        updates["updated_at"] = now_jst_iso()
+        assignments = ", ".join(f"{k} = ?" for k in updates)
+        params = list(updates.values()) + [int(event_id)]
+        with self._connect() as conn:
+            conn.execute(f"UPDATE plan_events SET {assignments} WHERE id = ?", params)
+            row = conn.execute(
+                "SELECT * FROM plan_events WHERE id = ?",
+                (int(event_id),),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def delete_plan_event(self, event_id):
+        with self._connect() as conn:
+            conn.execute("DELETE FROM plan_events WHERE id = ?", (int(event_id),))
+
+    def list_plan_slot_votes(self, plan_id):
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM plan_slot_votes WHERE plan_id = ? ORDER BY play_date ASC, slot_row ASC, park_code ASC",
+                (int(plan_id),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_plan_slot_vote(self, plan_id, play_date, park_code, slot_row):
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM plan_slot_votes
+                WHERE plan_id = ? AND play_date = ? AND park_code = ? AND slot_row = ?
+                """,
+                (int(plan_id), str(play_date).strip(), str(park_code or "").strip(), int(slot_row)),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def upsert_plan_slot_vote(
+        self,
+        plan_id,
+        play_date,
+        park_code,
+        slot_row,
+        *,
+        planned_votes=...,
+        source=None,
+        votes_updated_at=None,
+        saved_votes=...,
+        needs_reconfirm=None,
+        reconfirm_reason=None,
+    ):
+        now = now_jst_iso()
+        pd = str(play_date).strip()
+        pk = str(park_code or "").strip()
+        sr = int(slot_row)
+        with self._connect() as conn:
+            existing = conn.execute(
+                """
+                SELECT * FROM plan_slot_votes
+                WHERE plan_id = ? AND play_date = ? AND park_code = ? AND slot_row = ?
+                """,
+                (int(plan_id), pd, pk, sr),
+            ).fetchone()
+            cur = dict(existing) if existing else {}
+            resolved_votes = cur.get("planned_votes") if planned_votes is ... else planned_votes
+            resolved_saved = cur.get("saved_votes") if saved_votes is ... else saved_votes
+            resolved_source = str(source if source is not None else cur.get("source", "")).strip()
+            resolved_v_ts = str(
+                votes_updated_at if votes_updated_at is not None else cur.get("votes_updated_at", "")
+            ).strip()
+            resolved_reconfirm = int(
+                bool(needs_reconfirm) if needs_reconfirm is not None else cur.get("needs_reconfirm", 0)
+            )
+            resolved_reason = str(
+                reconfirm_reason if reconfirm_reason is not None else cur.get("reconfirm_reason", "")
+            ).strip()
+            conn.execute(
+                """
+                INSERT INTO plan_slot_votes (
+                    plan_id, play_date, park_code, slot_row,
+                    planned_votes, source, votes_updated_at, saved_votes,
+                    needs_reconfirm, reconfirm_reason, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(plan_id, play_date, park_code, slot_row) DO UPDATE SET
+                    planned_votes=excluded.planned_votes,
+                    source=excluded.source,
+                    votes_updated_at=excluded.votes_updated_at,
+                    saved_votes=excluded.saved_votes,
+                    needs_reconfirm=excluded.needs_reconfirm,
+                    reconfirm_reason=excluded.reconfirm_reason,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    int(plan_id),
+                    pd,
+                    pk,
+                    sr,
+                    None if resolved_votes is None else int(resolved_votes),
+                    resolved_source,
+                    resolved_v_ts,
+                    None if resolved_saved is None else int(resolved_saved),
+                    resolved_reconfirm,
+                    resolved_reason,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                """
+                SELECT * FROM plan_slot_votes
+                WHERE plan_id = ? AND play_date = ? AND park_code = ? AND slot_row = ?
+                """,
+                (int(plan_id), pd, pk, sr),
+            ).fetchone()
+            return dict(row)
+
+    def delete_plan_slot_vote(self, plan_id, play_date, park_code, slot_row=None):
+        with self._connect() as conn:
+            if slot_row is None:
+                conn.execute(
+                    "DELETE FROM plan_slot_votes WHERE plan_id = ? AND play_date = ? AND park_code = ?",
+                    (int(plan_id), str(play_date).strip(), str(park_code or "").strip()),
+                )
+            else:
+                conn.execute(
+                    "DELETE FROM plan_slot_votes WHERE plan_id = ? AND play_date = ? AND park_code = ? AND slot_row = ?",
+                    (int(plan_id), str(play_date).strip(), str(park_code or "").strip(), int(slot_row)),
+                )
+
+    def list_plan_park_counts(self, plan_id, phase="evening"):
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM plan_park_counts
+                WHERE plan_id = ? AND phase = ?
+                ORDER BY play_date ASC, park_code ASC, slot_row ASC
+                """,
+                (int(plan_id), str(phase or "evening")),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def upsert_plan_park_count(
+        self,
+        plan_id,
+        target_ym,
+        play_date,
+        park_code,
+        slot_row,
+        phase="evening",
+        *,
+        total_count=...,
+        fetch_status="unfetched",
+        fetched_at="",
+        site_total_courts=None,
+        error_detail="",
+    ):
+        now = now_jst_iso()
+        pd = str(play_date).strip()
+        pk = str(park_code or "").strip()
+        sr = int(slot_row)
+        ph = str(phase or "evening").strip()
+        with self._connect() as conn:
+            existing = conn.execute(
+                """
+                SELECT * FROM plan_park_counts
+                WHERE plan_id = ? AND play_date = ? AND park_code = ? AND slot_row = ? AND phase = ?
+                """,
+                (int(plan_id), pd, pk, sr, ph),
+            ).fetchone()
+            cur = dict(existing) if existing else {}
+            prev_count = cur.get("prev_total_count")
+            prev_at = cur.get("prev_fetched_at", "")
+            if cur.get("fetch_status") == "ok" and cur.get("total_count") is not None:
+                if fetch_status != "ok" or (total_count is not ... and total_count != cur.get("total_count")):
+                    prev_count = cur.get("total_count")
+                    prev_at = cur.get("fetched_at", "")
+            resolved_count = cur.get("total_count") if total_count is ... else total_count
+            conn.execute(
+                """
+                INSERT INTO plan_park_counts (
+                    plan_id, target_ym, play_date, park_code, slot_row, phase,
+                    total_count, fetch_status, fetched_at,
+                    prev_total_count, prev_fetched_at, site_total_courts,
+                    error_detail, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(plan_id, play_date, park_code, slot_row, phase) DO UPDATE SET
+                    total_count=excluded.total_count,
+                    fetch_status=excluded.fetch_status,
+                    fetched_at=excluded.fetched_at,
+                    prev_total_count=excluded.prev_total_count,
+                    prev_fetched_at=excluded.prev_fetched_at,
+                    site_total_courts=excluded.site_total_courts,
+                    error_detail=excluded.error_detail,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    int(plan_id),
+                    str(target_ym).strip(),
+                    pd,
+                    pk,
+                    sr,
+                    ph,
+                    None if resolved_count is None else int(resolved_count),
+                    str(fetch_status or "unfetched"),
+                    str(fetched_at or ""),
+                    None if prev_count is None else int(prev_count),
+                    str(prev_at or ""),
+                    None if site_total_courts is None else int(site_total_courts),
+                    str(error_detail or ""),
+                    now,
+                ),
+            )
+            row = conn.execute(
+                """
+                SELECT * FROM plan_park_counts
+                WHERE plan_id = ? AND play_date = ? AND park_code = ? AND slot_row = ? AND phase = ?
+                """,
+                (int(plan_id), pd, pk, sr, ph),
+            ).fetchone()
+            return dict(row)

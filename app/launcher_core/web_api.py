@@ -25,6 +25,18 @@ from core.account_management import (
     set_monthly_account_flags,
     sync_fixed_roster as sync_fixed_roster_sheet,
 )
+from core.court_planning import (
+    add_plan_event,
+    build_allocation_demand_days,
+    bulk_add_wed_fri_events,
+    commit_step2_handoff,
+    delete_plan_event,
+    fill_empty_recommended_votes,
+    get_step2_state as build_step2_state,
+    park_display_name,
+    set_slot_planned_votes,
+    update_plan_event,
+)
 from core.import_export import (
     export_rows_to_csv,
     import_accounts_from_csv,
@@ -470,7 +482,8 @@ class WebLauncherAPI:
         summary = []
         for day in days:
             park_code = day.get("selected_park_code", "sarue")
-            park_name = parks_by_code.get(park_code, {}).get("name", park_code)
+            park_obj = parks_by_code.get(park_code, {})
+            park_name = park_display_name(park_obj) if park_obj else park_code
             for slot_row, ev_col, nt_col in (
                 (5, "evening_votes_17", "night_extra_votes_17"),
                 (6, "evening_votes_19", "night_extra_votes_19"),
@@ -493,15 +506,35 @@ class WebLauncherAPI:
                 )
         return summary
 
+    def _effective_accounts_for_allocation(self, db, ym):
+        step1 = get_monthly_step1_state(db, ym)
+        rows = step1.get("rows") or []
+        accounts = db.list_accounts()
+        has_any_verified = any(r.get("login_state", "unverified") != "unverified" for r in rows)
+        if not rows or not has_any_verified:
+            return accounts
+        by_uid = {r["user_id"]: r for r in rows}
+        effective = []
+        for acc in accounts:
+            mc = by_uid.get(acc["user_id"])
+            if not mc:
+                continue
+            item = dict(acc)
+            item["active"] = 1 if mc.get("check_state") == "available" else 0
+            item["reserve_for_night"] = int(mc.get("reserve_for_night", 0) or 0)
+            effective.append(item)
+        return effective
+
     def get_allocations(self, target_ym=None):
         ym = str(target_ym or self.target_ym or default_target_ym()).strip()
         db = self._db()
         plan = db.get_or_create_plan(ym)
-        days = db.list_plan_days(plan["id"])
+        days = build_allocation_demand_days(db, ym)
         parks_by_code = db.get_parks_by_code()
         allocations = db.list_allocations(plan["id"])
         for a in allocations:
-            a["park_name"] = parks_by_code.get(a["park_code"], {}).get("name", a["park_code"])
+            p_obj = parks_by_code.get(a["park_code"], {})
+            a["park_name"] = park_display_name(p_obj) if p_obj else a["park_code"]
             a["slot_label"] = TIME_SLOT_LABELS.get(int(a["slot_row"]), str(a["slot_row"]))
         summary = self._build_allocation_summary(plan, days, allocations, parks_by_code)
         return {
@@ -517,11 +550,11 @@ class WebLauncherAPI:
         ym = str(target_ym or self.target_ym or default_target_ym()).strip()
         db = self._db()
         plan = db.get_or_create_plan(ym)
-        days = db.list_plan_days(plan["id"])
+        days = build_allocation_demand_days(db, ym)
         if not days:
-            return {"ok": False, "message": "練習日が登録されていません。先に「月次計画」タブで日付を追加してください。"}
+            return {"ok": False, "message": "練習日が登録されていません。先に「② コート・票数の決定」で予定と公園を設定してください。"}
         parks_by_code = db.get_parks_by_code()
-        accounts = db.list_accounts()
+        accounts = self._effective_accounts_for_allocation(db, ym)
         existing = db.list_allocations(plan["id"])
         try:
             result = auto_allocate_plan(
@@ -949,6 +982,8 @@ class WebLauncherAPI:
         sid = cfg.get("spreadsheet_id", "")
         roster_url = f"https://docs.google.com/spreadsheets/d/{sid}/edit" if sid else ""
         step1 = get_monthly_step1_state(db, ym)
+        in_roster_count = sum(1 for a in db.list_accounts() if int(a.get("in_roster", 1) or 0))
+        renewal_total_count = int(renewal["counts"].get("due_soon", 0) or 0) + int(renewal["counts"].get("expired", 0) or 0)
         return {
             "ok": True,
             "roster_config": {
@@ -956,6 +991,8 @@ class WebLauncherAPI:
                 "last_diff": last_diff,
                 "roster_url": roster_url,
             },
+            "in_roster_count": in_roster_count,
+            "renewal_total_count": renewal_total_count,
             "issues_count": len(issues),
             "issues": issues,
             "writeback_counts": wb_counts,
@@ -1135,3 +1172,109 @@ class WebLauncherAPI:
         if not prep.get("ok"):
             return prep
         return self.run_tool("tools/アカウント期限確認.py", options=options)
+
+    # === Monthly Step 2: Court & Vote Planning ===
+    def get_step2_state(self, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        self.target_ym = ym
+        return {"ok": True, **build_step2_state(self._db(), ym)}
+
+    def bulk_add_step2_wed_fri(self, target_ym=None, payload=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        data = payload if isinstance(payload, dict) else {}
+        try:
+            res = bulk_add_wed_fri_events(
+                self._db(),
+                ym,
+                selected_dates=data.get("selected_dates"),
+                desired_courts_17=data.get("desired_courts_17", 3),
+                desired_courts_19=data.get("desired_courts_19", 1),
+                selected_park_code=data.get("selected_park_code", ""),
+            )
+            return {**res, "state": build_step2_state(self._db(), ym)}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def add_step2_event(self, target_ym=None, payload=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        data = payload if isinstance(payload, dict) else {}
+        try:
+            res = add_plan_event(
+                self._db(),
+                ym,
+                play_date=data.get("play_date", ""),
+                event_type=data.get("event_type", "通常練習"),
+                selected_park_code=data.get("selected_park_code", ""),
+                desired_courts_17=data.get("desired_courts_17", 3),
+                desired_courts_19=data.get("desired_courts_19", 1),
+                confirm_merge=bool(data.get("confirm_merge", False)),
+            )
+            if res.get("ok"):
+                res["state"] = build_step2_state(self._db(), ym)
+            return res
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def update_step2_event(self, target_ym=None, event_id=None, payload=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        data = payload if isinstance(payload, dict) else {}
+        try:
+            res = update_plan_event(
+                self._db(),
+                ym,
+                int(event_id),
+                play_date=data.get("play_date"),
+                event_type=data.get("event_type"),
+                selected_park_code=data.get("selected_park_code"),
+                desired_courts_17=data.get("desired_courts_17"),
+                desired_courts_19=data.get("desired_courts_19"),
+                confirm_merge=bool(data.get("confirm_merge", False)),
+            )
+            if res.get("ok"):
+                res["state"] = build_step2_state(self._db(), ym)
+            return res
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def delete_step2_event(self, target_ym=None, event_id=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            res = delete_plan_event(self._db(), ym, int(event_id))
+            res["state"] = build_step2_state(self._db(), ym)
+            return res
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def set_step2_slot_votes(self, target_ym=None, payload=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        data = payload if isinstance(payload, dict) else {}
+        try:
+            res = set_slot_planned_votes(
+                self._db(),
+                ym,
+                data.get("play_date", ""),
+                data.get("park_code", ""),
+                int(data.get("slot_row", 5)),
+                votes_value=data.get("planned_votes"),
+                confirm_current=bool(data.get("confirm_current", False)),
+            )
+            res["state"] = build_step2_state(self._db(), ym)
+            return res
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def fill_step2_recommended_votes(self, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            res = fill_empty_recommended_votes(self._db(), ym)
+            res["state"] = build_step2_state(self._db(), ym)
+            return res
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def commit_step2_handoff(self, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            return commit_step2_handoff(self._db(), ym)
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
