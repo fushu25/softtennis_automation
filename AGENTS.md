@@ -11,7 +11,7 @@
 ## 2. ディレクトリ構成と重要な境界
 
 - **コードリポジトリ（Git 管理対象）**: `/Users/shugofurusawa/Codes`
-  - `app/core/` — DB（`local_db.py`）、ストレージアダプタ（`storage.py`）、計画・必要票数計算・自動割り振り（`planner.py`）、CSV/Excel/Google Sheets 取込（`import_export.py`）、ブラウザ基盤・設定・ランタイム。
+  - `app/core/` — DB（`local_db.py`）、ストレージアダプタ（`storage.py`）、固定名簿（`account_management.py`）、計画（`court_planning.py`）、割り振り（`court_allocation.py`）、共通・従来計画（`planner.py`）、CSV/Excel/Google Sheets 取込（`import_export.py`）、ブラウザ基盤・設定・ランタイム。
   - `app/launcher_core/` — pywebview API（`web_api.py`）、実行制御（`run_context.py`, `run_controller.py`）、自己更新（`updater.py`）、定数・診断。
   - `app/launcher_web/` — フロントエンド（`index.html`, `style.css`, `app.js`）。
   - `app/tools/` — 7 種の Selenium 実行ツール（`抽選申し込み.py`, `申込数取得.py`, `抽選当落.py`, `当選確定.py`, `予約確認.py`, `申し込み内容確認.py`, `アカウント期限確認.py`）。
@@ -31,9 +31,10 @@
 ## 4. 主要仕様・壊してはいけない注意点
 
 - **ストレージ後方互換**: 既定は `storage_mode="sqlite"`。旧 Google Sheets モード（`"sheets"`）および既存テスト（`check_core.py`, `check_results.py`）が `SheetsClient` モジュール属性をモックするため、ツール側の `SheetsClient` バインディング互換を保つこと。
-- **名簿シート取込（`core/import_export.py`）**: 名簿スプレッドシート（既定 ID: `1GZSXCS6TYkfvarsYJoHVhCnqmgbffmKGxTWelqh4pFI`）の最新 `YYYY.M` タブを対象とする。
-- **計画計算・自動割り振り（`core/planner.py`）**:
-  - `必要票数 = MAX(希望面数, ROUNDUP(他団体票数 × 希望面数 / (総面数 − 希望面数))) + 上乗せ票`
+- **通年のアカウント管理（`core/account_management.py`）** は設定済みの固定タブを使う。未設定・タブ不在の場合は利用者に知らせ、月別タブへの自動切り替えは行わない。
+- **従来の名簿取込（`core/import_export.py`）** は名簿スプレッドシート（既定 ID: `1GZSXCS6TYkfvarsYJoHVhCnqmgbffmKGxTWelqh4pFI`）で明示されたタブを優先し、未指定時だけ最新の `YYYY.M` タブを使う。
+- **計画と割り振り（`core/court_planning.py`、`core/court_allocation.py`、`core/planner.py`）**
+  - 通常の計算条件を満たすときは `必要票数 = MAX(希望面数, ROUNDUP(他団体票数 × 希望面数 / (総面数 − 希望面数))) + 上乗せ票`。希望0面は0票。総面数の不足・不明・不一致、全数希望や取得不可の場合は画面の状態表示を維持し、式を強制しない。
   - 自動割り振りは 1 名義最大 2 票、`(user_id, play_date, slot_row)` 重複禁止、`locked=1`（固定）維持、夜温存枠の保持を厳守。
 - **当選確定ツール（`app/tools/当選確定.py`）**:
   - 既定モードは `capture`（`diagnostics/win_dom_*.html` の DOM 採取のみで確定ボタンを押さない安全仕様）。
