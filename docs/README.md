@@ -11,6 +11,10 @@
   水・金の一括登録、公園の比較、夕方の票数調整、③へ渡す条件。実装時に使える検証例を掲載。
 - [③ 申込先の割り振り](development/COURT_ALLOCATION.md)
   日時・公園別の確認、1人2票へのまとめ方、手動変更と固定、再計算の差分、④に渡す条件。末尾にAntigravity用の依頼文を掲載。
+- [④〜⑪を体験する画面案](development/monthly-demo/index.html) と [Antigravityへの引き継ぎ](development/COURT_DELIVERY.md)
+  ローカルでHTMLを開くと、外部送信なしで途中停止・再調整・当選分の手動選択を試せる。引き継ぎには実装順とテスト例を掲載。
+- [④⑤ 夕方の申込みと照合](development/COURT_EXECUTION.md) ／ [⑥⑦ 23時の再調整](development/COURT_READJUSTMENT.md) ／ [⑧〜⑪ 当落から予約確認まで](development/COURT_RESULTS.md)
+  各画面の操作と、結果が分からないときの再開先を具体例で確認できる。
 - [共通デザイン](development/DESIGN_SYSTEM.md)
   アカウント管理・月次作業で共有する色、文字、表、ボタンと操作のルール。
 

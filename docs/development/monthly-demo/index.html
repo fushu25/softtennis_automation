@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; form-action 'none'; base-uri 'none'">
+  <title>コート抽選　月ごとの申込み ④〜⑪｜画面案</title>
+  <link rel="stylesheet" href="./demo.css">
+  <script defer src="./demo.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <svg width="32" height="30" viewBox="0 0 32 30" aria-hidden="true">
+        <g transform="rotate(-19 16 15)" fill="none" stroke="currentColor" stroke-width="1.75">
+          <rect x="3" y="6" width="26" height="18" rx="2.5"></rect><path d="M16 6v18"></path>
+        </g>
+      </svg>
+      コート抽選
+    </div>
+    <span class="section">月ごとの申込み</span>
+    <label for="scene">デモ・外部送信なし</label>
+    <select id="scene">
+      <option value="" disabled selected>場面を選ぶ</option>
+      <option value="start">④ 最初から試す</option>
+      <option value="stop">⑤ 夕方の途中停止</option>
+      <option value="night">⑥ 23時の再調整</option>
+      <option value="moved">⑦ 取消直後に停止</option>
+      <option value="results">⑧ 一部が未確認</option>
+      <option value="lost">⑧ 全件落選</option>
+      <option value="choice">⑨ 当選分を選ぶ</option>
+      <option value="verify">⑪ 予約の再確認</option>
+    </select>
+  </header>
+  <main>
+    <div class="heading">
+      <div>
+        <div class="context" id="month"></div>
+        <h1 id="heading" tabindex="-1"></h1>
+      </div>
+      <div id="summary"></div>
+    </div>
+    <nav id="steps" aria-label="月次の作業履歴"></nav>
+    <div id="content"></div>
+    <footer id="actions"></footer>
+  </main>
+  <dialog id="review" aria-labelledby="review-title"></dialog>
+  <div id="announce" class="sr-only" role="status"></div>
+  <noscript>この画面案を操作するにはJavaScriptを有効にしてください。</noscript>
+</body>
+</html>

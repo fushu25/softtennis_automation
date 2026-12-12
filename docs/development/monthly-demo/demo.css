@@ -1,0 +1,128 @@
+:root {
+  color-scheme: light;
+  --ink: #192b22;
+  --muted: #54675a;
+  --paper: #f6f8f3;
+  --line: #d9e1d8;
+  --green: #295736;
+  --tint: #e3eedf;
+  --warn: #89470f;
+  --cream: #fff0db;
+  --danger: #aa271c;
+  --field: #7b897e;
+  font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif;
+  font-variant-numeric: tabular-nums;
+  background: var(--paper);
+  color: var(--ink);
+}
+* {box-sizing: border-box}
+body, h1, h2, p {margin: 0}
+header, .heading, footer, nav, .brand, .panel-title, .buttons, .tag, .choice, .inputs, dialog section {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+header {background: white; border-bottom: 1px solid var(--line); padding: 12px 2.7%; gap: 16px}
+.brand {font-weight: 700; font-size: 17px; gap: 8px}
+.brand svg {color: var(--green)}
+.section {color: var(--green); background: var(--tint); border-radius: 9px; padding: 8px 14px; font-weight: 600}
+header label {margin-left: auto; color: var(--muted); font-size: 13px}
+button, input, select {font: inherit; color: inherit; background: white; border-radius: 8px; border: 1px solid var(--field)}
+button, select {cursor: pointer; padding: 7px 13px; min-height: 36px; white-space: nowrap}
+select {padding: 5px 9px}
+button {font-weight: 600; font-size: 13px; border-color: #becbbf}
+button:hover:not(:disabled), .choice:hover {background: var(--paper); border-color: var(--green)}
+button.primary {background: var(--green); color: white; border-color: var(--green)}
+button.primary:hover:not(:disabled) {background: #194829}
+button.risk {color: var(--danger)}
+button.risk.primary, button.risk.primary:hover {background: var(--danger); color: white; border-color: var(--danger)}
+button:disabled {cursor: default; background: #e7ece5; color: #667569; border-color: var(--line)}
+:focus-visible, .choice:focus-within {outline: 3px solid #2366a7; outline-offset: 2px}
+h1:focus {outline: none}
+input[type=checkbox] {margin: 0; accent-color: var(--green); width: 16px; height: 16px; cursor: pointer}
+input:not([type=checkbox]) {padding: 5px 8px; min-height: 35px; max-width: 145px}
+input[type=number] {width: 72px}
+main {width: 94%; max-width: 1136px; margin: 0 auto}
+.heading, footer, .panel-title {justify-content: space-between}
+.heading {padding: 25px 0 12px}
+h1 {font-size: 22px; font-weight: 700}
+h2 {font-size: 16px}
+.context, small, .muted, .hint {font-size: 13px; color: var(--muted)}
+.context {margin-bottom: 3px}
+#summary {text-align: right; font-weight: 600; color: var(--green)}
+nav {gap: 0; border-bottom: 1px solid var(--line); overflow-x: auto}
+nav span {padding: 11px 0; margin-right: clamp(18px, 2.5vw, 32px); font-size: 13px; color: var(--muted); white-space: nowrap; border-bottom: 2px solid transparent}
+nav [aria-current] {font-weight: bold; color: var(--green); border-color: currentColor}
+nav .upcoming {color: #657669}
+#content {padding-top: 18px}
+.panel {background: white; border: 1px solid var(--line); border-radius: 12px; overflow: hidden}
+.panel + .panel, .panel + .hint {margin-top: 14px}
+.panel-title {padding: 13px 16px; gap: 10px; border-bottom: 1px solid var(--line)}
+.scroll {overflow-x: auto}
+table {font-size: 14px; text-align: left; border-collapse: collapse; width: 100%; white-space: nowrap}
+td, th {padding: 12px 16px; vertical-align: middle}
+th {font-size: 12px; font-weight: 500; color: var(--muted); background: var(--paper)}
+tbody tr {border-top: 1px solid var(--line)}
+tbody tr:hover {background: #fbfcfa}
+td:first-child {font-weight: 600}
+td small.block {display: block; font-weight: 400}
+td small {font-size: 12px}
+.pills {display: flex; flex-wrap: wrap; gap: 6px; align-items: center; white-space: nowrap}
+.tag, .choice {gap: 6px; font-size: 13px; line-height: 1.45; border: 1px solid var(--line); padding: 6px 9px; border-radius: 8px; font-weight: 500}
+.choice {cursor: pointer; border-color: #a9b8ab; min-height: 35px}
+.choice:has(:checked) {background: var(--tint); color: var(--green); border-color: var(--green)}
+.label {display: inline-block; background: var(--tint); color: var(--green); border-radius: 6px; font-size: 12px; font-weight: 600; line-height: 1.5; padding: 4px 8px; white-space: nowrap}
+.label.warn, .notice {color: var(--warn); background: var(--cream)}
+.label.neutral {background: #edf1ed; color: var(--muted)}
+.notice {border-radius: 9px; margin-bottom: 14px; padding: 12px 15px; font-size: 13px}
+.notice.info {color: #214e82; background: #e9f2ff}
+.alert, .risk-text {color: var(--danger); font-weight: 600}
+.emphasis {font-size: 16px; font-weight: 700}
+footer {position: sticky; bottom: 0; background: var(--paper); padding: 17px 0 20px; flex-wrap: wrap}
+footer .hint {flex: 1 1 250px}
+.buttons {flex-wrap: wrap; justify-content: flex-end; margin-left: auto}
+dialog {color: var(--ink); border-radius: 14px; border: 1px solid var(--line); width: min(92vw,510px); padding: 22px}
+dialog::backdrop {background: rgb(20 42 30 / 32%)}
+dialog h2 {font-size: 18px}
+dialog p, dialog ul {margin: 12px 0; line-height: 1.65}
+dialog ul {padding-left: 20px}
+dialog section {justify-content: flex-end; margin-top: 24px}
+.sr-only {position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%)}
+@media (max-height: 760px), (max-width: 1020px) {
+  header {padding-block: 9px}
+  .heading {padding: 16px 0 6px}
+  main {width: 95%}
+  #content {padding-top: 12px}
+  td, th {padding: 9px 12px}
+  .panel-title {padding: 10px 12px}
+  footer {padding: 12px 0}
+  .panel + .panel {margin-top: 10px}
+  .notice {padding: 9px 12px; margin-bottom: 10px}
+}
+@media (max-width: 760px) {
+  header {flex-wrap: wrap; gap: 8px}
+  .section {display: none}
+  header label {font-size: 12px}
+  .heading {align-items: flex-start; flex-direction: column; gap: 6px}
+  nav {padding-bottom: 3px}
+  h1 {font-size: 20px}
+  footer {position: static}
+  .panel-title {flex-wrap: wrap}
+  .buttons {margin: 0; justify-content: flex-start}
+}
+details summary {cursor: pointer; padding: 8px 0; color: var(--green)}
+details ul {margin-top: 0}
+#content[data-step="6"] td {padding-block: 8px}
+#content[data-step="6"] .panel:first-child td:last-child {width: 14%}
+#content[data-step="6"] .label {line-height: 1.25; padding-block: 3px}
+@media (max-height: 830px) {
+  .heading {padding: 12px 0 4px}
+  nav span {padding-block: 8px}
+  #content {padding-top: 12px}
+  #content[data-step="6"] th, #content[data-step="10"] th {padding-block: 6px}
+  #content[data-step="6"] td, #content[data-step="10"] td {padding-block: 5px}
+  #content[data-step="6"] .panel-title {padding-block: 8px}
+  #content[data-step="10"] .notice {padding-block: 7px}
+  #content[data-step="10"] .panel-title {padding-block: 7px}
+  #content[data-step="10"] td small.block {display: inline; margin-left: 8px}
+}
