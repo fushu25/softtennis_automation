@@ -19,7 +19,20 @@ const state = {
   step2FormMode: null, // null | 'add' | 'edit' | 'bulk'
   step2EditingEventId: null,
   step2FetchOpen: false,
+  resumeSummary: null,
   allocData: null,
+  step3Data: null,
+  step3View: 'slots',
+  step3EditingTicket: null,
+  step3Preview: null,
+  step4Data: null,
+  step5Data: null,
+  step6Data: null,
+  step7Data: null,
+  step8Data: null,
+  step9Data: null,
+  step10Data: null,
+  step11Data: null,
   resultsKey: 'apply',
   resultsData: null,
   accounts: [],
@@ -192,8 +205,17 @@ function switchTab(tabName) {
   });
   if (tabName === 'step1') loadStep1();
   else if (tabName === 'plan') loadPlanDetail();
-  else if (tabName === 'alloc') loadAllocations();
+  else if (tabName === 'alloc') loadStep3();
+  else if (tabName === 'step4') loadStep4();
+  else if (tabName === 'step5') loadStep5();
+  else if (tabName === 'step6') loadStep6();
+  else if (tabName === 'step7') loadStep7();
+  else if (tabName === 'step8') loadStep8();
+  else if (tabName === 'step9') loadStep9();
+  else if (tabName === 'step10') loadStep10();
+  else if (tabName === 'step11') loadStep11();
   else if (tabName === 'results') loadResults();
+  loadMonthlyResumeSummary();
 }
 
 function renderStatusMeta() {
@@ -292,6 +314,7 @@ async function onToolFinished(payload) {
   const returnCode = payload && typeof payload.returnCode === 'number' ? payload.returnCode : 0;
   if (filename === 'tools/申込数取得.py') {
     await loadPlanDetail();
+    if (state.activeTab === 'step6') await loadStep6();
   } else if (filename === 'tools/アカウント期限確認.py') {
     if (returnCode === 0) {
       try {
@@ -306,9 +329,29 @@ async function onToolFinished(payload) {
       else if (state.activeAccTab === 'writeback') await loadWritebackStatus();
     }
     await loadPlanDetail();
+  } else if (filename === 'tools/抽選申し込み.py') {
+    if (state.activeTab === 'step4') await loadStep4();
+    if (state.activeTab === 'step7') await loadStep7();
+  } else if (filename === 'tools/申し込み内容確認.py') {
+    try {
+      await window.pywebview.api.reconcile_evening_applications(state.targetYm);
+    } catch (_) {}
+    if (state.activeTab === 'step5') await loadStep5();
+    if (state.activeTab === 'step7') await loadStep7();
+  } else if (filename === 'tools/抽選当落.py') {
+    try {
+      await window.pywebview.api.reconcile_lottery_outcomes(state.targetYm);
+    } catch (_) {}
+    if (state.activeTab === 'step8') await loadStep8();
+  } else if (filename === 'tools/予約確認.py') {
+    try {
+      await window.pywebview.api.reconcile_reservations(state.targetYm);
+    } catch (_) {}
+    if (state.activeTab === 'step11') await loadStep11();
   } else if (filename) {
     await loadResults();
   }
+  await loadMonthlyResumeSummary();
 }
 
 window.launcher = {
@@ -1746,105 +1789,979 @@ async function loadPlanDetail() {
   if (res && res.ok) renderStep2(res);
 }
 
-// === TAB 3 (EXISTING ALLOC): ALLOCATIONS ===
-function renderAllocations(data, warnings = []) {
-  state.allocData = data;
-  const warnBox = qs('alloc-warnings');
-  if (warnBox) {
-    if (warnings && warnings.length) {
-      warnBox.textContent = `割り振り注意: ${warnings.join(' ／ ')}`;
-      warnBox.classList.remove('hidden');
+// === MONTHLY RESUME SUMMARY & STEPPER ===
+const STEP_NUM_TO_TAB = {
+  1: 'step1',
+  2: 'plan',
+  3: 'alloc',
+  4: 'step4',
+  5: 'step5',
+  6: 'step6',
+  7: 'step7',
+  8: 'step8',
+  9: 'step9',
+  10: 'step10',
+  11: 'step11',
+};
+
+function renderMonthlyResumeSummary(summary) {
+  state.resumeSummary = summary;
+  const badgeEl = qs('resume-badge');
+  const headEl = qs('resume-headline');
+  const metaEl = qs('resume-meta');
+  const ctaBtn = qs('resume-cta-btn');
+  if (!summary) return;
+
+  const badgeClsMap = {
+    完了: 'ds-badge-ok',
+    要見直し: 'ds-badge-warn',
+    途中停止: 'ds-badge-warn',
+    要確認: 'ds-badge-warn',
+    対応中: 'ds-badge-info',
+    判断待ち: 'ds-badge-info',
+    送信待ち: 'ds-badge-info',
+    実行待ち: 'ds-badge-info',
+    確認待ち: 'ds-badge-info',
+    割り振り: 'ds-badge-info',
+    次の工程: 'ds-badge-info',
+    確認中: 'ds-badge-neutral',
+  };
+  if (badgeEl) {
+    badgeEl.textContent = summary.status_badge || '確認中';
+    badgeEl.className = `ds-badge ${badgeClsMap[summary.status_badge] || 'ds-badge-neutral'}`;
+  }
+  if (headEl) headEl.textContent = summary.headline || '';
+  if (metaEl) metaEl.textContent = `${formatYmLabel(summary.target_ym || state.targetYm)} ／ 日本時間 ${summary.today_jst || ''}`;
+  if (ctaBtn) {
+    ctaBtn.textContent = summary.cta_label || '開く';
+    ctaBtn.dataset.gotoTab = STEP_NUM_TO_TAB[summary.current_step] || 'step1';
+  }
+  const stMap = summary.step_statuses || {};
+  Object.keys(stMap).forEach((k) => {
+    const dot = document.querySelector(`[data-step-dot="${k}"]`);
+    if (!dot) return;
+    dot.className = `step-dot is-${stMap[k]}`;
+  });
+}
+
+async function loadMonthlyResumeSummary() {
+  try {
+    const res = await window.pywebview.api.get_monthly_resume_summary(state.targetYm);
+    if (res && res.ok) renderMonthlyResumeSummary(res);
+  } catch (_) {}
+}
+
+function renderKpiStrip(containerId, tiles) {
+  const el = qs(containerId);
+  if (!el) return;
+  el.innerHTML = tiles
+    .map(
+      (t) =>
+        `<div class="kpi-tile"><span class="kpi-tile-label">${escapeHtml(t.label)}</span><span class="kpi-tile-value">${escapeHtml(String(t.value))}</span></div>`
+    )
+    .join('');
+}
+
+// === STEP 3: ALLOCATION ===
+function renderStep3Preview() {
+  const card = qs('step3-preview-card');
+  const tbody = qs('step3-preview-tbody');
+  const sumEl = qs('step3-preview-summary');
+  if (!card || !tbody) return;
+  const pv = state.step3Preview;
+  if (!pv) {
+    card.classList.add('hidden');
+    return;
+  }
+  card.classList.remove('hidden');
+  if (sumEl) {
+    sumEl.textContent = `変更 ${pv.changes ? pv.changes.length : 0} 件 ／ 割当見込み ${pv.assigned_total || 0} 票（不足 ${pv.shortage_total || 0} 票）`;
+  }
+  const changes = pv.changes || [];
+  if (!changes.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="muted-text" style="text-align:center;padding:14px;">現在の割り振りからの差分はありません。</td></tr>';
+  } else {
+    tbody.innerHTML = changes
+      .map(
+        (c) => `<tr>
+          <td><span class="ds-badge ds-badge-neutral">${escapeHtml(c.kind || '変更')}</span></td>
+          <td>${escapeHtml(c.display_name || c.user_id || '')}</td>
+          <td class="cell-subline">${escapeHtml(c.before_label || 'なし')}</td>
+          <td class="cell-subline"><strong>${escapeHtml(c.after_label || 'なし')}</strong></td>
+        </tr>`
+      )
+      .join('');
+  }
+}
+
+async function openStep3EditPanel(ticket) {
+  state.step3EditingTicket = ticket;
+  const panel = qs('step3-edit-panel');
+  if (!panel) return;
+  const optsRes = await window.pywebview.api.get_step3_ticket_options(state.targetYm, {
+    user_id: ticket.user_id,
+    pref_index: ticket.pref_index,
+  });
+  if (!optsRes || !optsRes.ok) {
+    await showAlert('編集情報エラー', (optsRes && optsRes.message) || '選択肢を取得できませんでした。');
+    return;
+  }
+  qs('step3-edit-title').textContent = `${ticket.display_name || ticket.owner_name || ticket.user_id}（第${ticket.pref_index}希望）`;
+  const moveSlotSel = qs('step3-move-slot-select');
+  if (moveSlotSel) {
+    const slots = optsRes.move_slots || [];
+    moveSlotSel.innerHTML = slots.length
+      ? slots
+          .map(
+            (s) =>
+              `<option value="${escapeHtml(s.play_date)}|${s.slot_row}|${escapeHtml(s.park_code)}">${escapeHtml(s.label)}（残り枠差 ${s.diff}）</option>`
+          )
+          .join('')
+      : '<option value="">移動できる別枠がありません</option>';
+  }
+  const movePersonSel = qs('step3-move-person-select');
+  if (movePersonSel) {
+    const ppl = optsRes.candidate_people || [];
+    movePersonSel.innerHTML = ppl.length
+      ? ppl.map((p) => `<option value="${escapeHtml(p.user_id)}">${escapeHtml(p.label)}</option>`).join('')
+      : '<option value="">交代できる待機者がいません</option>';
+  }
+  const swapSel = qs('step3-swap-select');
+  if (swapSel) {
+    const swaps = optsRes.swap_targets || [];
+    swapSel.innerHTML = swaps.length
+      ? swaps.map((t) => `<option value="${escapeHtml(t.user_id)}|${t.pref_index}">${escapeHtml(t.label)}</option>`).join('')
+      : '<option value="">交換可能な票がありません</option>';
+  }
+  const lockBtn = qs('step3-toggle-lock-btn');
+  if (lockBtn) lockBtn.textContent = ticket.is_locked ? '固定を解除する' : 'この票を固定する';
+  panel.classList.remove('hidden');
+  if (state.step3Data) renderStep3(state.step3Data);
+}
+
+async function runStep3Mutation(payload) {
+  const res = await window.pywebview.api.mutate_step3_allocation(state.targetYm, payload);
+  if (!res || !res.ok) {
+    await showAlert('割り振り変更できません', (res && res.message) || '制約違反またはエラーが発生しました。');
+    return;
+  }
+  if (payload.op === 'remove') state.step3EditingTicket = null;
+  if (res.state) renderStep3(res.state);
+  else await loadStep3();
+  await loadMonthlyResumeSummary();
+}
+
+function renderStep3(data) {
+  state.step3Data = data;
+  const sub = qs('step3-subtitle');
+  if (sub) {
+    sub.textContent = `${formatYmLabel(data.target_ym)} ／ 目標 ${data.demand_total || 0} 票・割当 ${data.assigned_total || 0} 票・使用人数 ${data.assigned_people_count || 0} 人（未使用 ${data.unused_people_count || 0} 人）`;
+  }
+  if (qs('step3-total-votes')) qs('step3-total-votes').textContent = String(data.assigned_total || 0);
+
+  const staleEl = qs('step3-stale-banner');
+  const hv = data.handoff_validation || {};
+  if (staleEl) {
+    if (hv.blockers && hv.blockers.length) {
+      staleEl.innerHTML = `<div><strong>確定できない理由:</strong> ${hv.blockers.map((b) => escapeHtml(b)).join(' ／ ')}</div>`;
+      staleEl.classList.remove('hidden');
+    } else if (data.constraint_issues && data.constraint_issues.length) {
+      staleEl.innerHTML = `<div><strong>注意:</strong> ${data.constraint_issues.map((c) => escapeHtml(c)).join(' ／ ')}</div>`;
+      staleEl.classList.remove('hidden');
     } else {
-      warnBox.classList.add('hidden');
+      staleEl.classList.add('hidden');
     }
   }
 
-  const sumBody = qs('alloc-summary-tbody');
-  if (sumBody) {
-    if (!data.summary.length) {
-      sumBody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--text-secondary);padding:18px;">確定票数が設定された練習日がありません。</td></tr>';
+  const confEl = qs('step3-conflict-banner');
+  if (confEl) {
+    const conflicts = data.locked_conflicts || [];
+    if (conflicts.length) {
+      const items = conflicts
+        .map((c) => `${escapeHtml(c.description || c.reason || '')}`)
+        .join('<br/>');
+      confEl.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;flex-wrap:wrap;"><div><strong>固定票どうし／枠との競合があります:</strong><br/>${items}</div><button id="step3-unlock-preview-btn" type="button" class="btn btn-danger btn-sm">競合固定を仮解除して再計算</button></div>`;
+      confEl.classList.remove('hidden');
+      const uBtn = qs('step3-unlock-preview-btn');
+      if (uBtn) {
+        uBtn.addEventListener('click', async () => {
+          const keys = conflicts.map((c) => `${c.user_id}|${c.pref_index}`);
+          const pv = await window.pywebview.api.preview_step3_recalculation(state.targetYm, keys);
+          if (pv && pv.ok) {
+            state.step3Preview = { ...pv, unlock_keys: keys };
+            renderStep3Preview();
+          }
+        });
+      }
     } else {
-      sumBody.innerHTML = data.summary
-        .map((s) => {
-          const pillClass = s.diff === 0 ? 'ok' : s.diff < 0 ? 'danger' : 'warn';
-          const diffLabel = s.diff === 0 ? '一致' : s.diff > 0 ? `+${s.diff}` : `${s.diff}`;
+      confEl.classList.add('hidden');
+    }
+  }
+
+  if (qs('step3-commit-btn')) {
+    qs('step3-commit-btn').disabled = !hv.can_handoff;
+  }
+
+  qsa('#step3-view-tabs [data-step3-view]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.step3View === state.step3View);
+  });
+  if (qs('step3-slots-view')) qs('step3-slots-view').classList.toggle('hidden', state.step3View !== 'slots');
+  if (qs('step3-people-view')) qs('step3-people-view').classList.toggle('hidden', state.step3View !== 'people');
+
+  if (qs('step3-edit-panel') && !state.step3EditingTicket) {
+    qs('step3-edit-panel').classList.add('hidden');
+  }
+
+  // Slots table
+  const slotsBody = qs('step3-slots-tbody');
+  if (slotsBody) {
+    const sRows = data.slot_rows || [];
+    if (!sRows.length) {
+      slotsBody.innerHTML = '<tr><td colspan="4" class="muted-text" style="text-align:center;padding:24px;">②で割り振り対象の計画票数を入力してください。</td></tr>';
+    } else {
+      const selUid = state.step3EditingTicket ? `${state.step3EditingTicket.user_id}|${state.step3EditingTicket.pref_index}` : '';
+      slotsBody.innerHTML = sRows
+        .map((row) => {
+          const badgeCls = row.diff === 0 ? 'ds-badge-ok' : row.diff < 0 ? 'ds-badge-danger' : 'ds-badge-warn';
+          const pills = (row.tickets || [])
+            .map((t) => {
+              const tKey = `${t.user_id}|${t.pref_index}`;
+              const cls = [
+                'ticket-pill',
+                t.is_locked ? 'is-locked' : '',
+                t.is_protected ? 'is-protected' : '',
+                tKey === selUid ? 'is-selected' : '',
+              ]
+                .filter(Boolean)
+                .join(' ');
+              const lockMark = t.is_protected ? '保 ' : t.is_locked ? '固定 ' : '';
+              return `<button type="button" class="${cls}" data-ticket-uid="${escapeHtml(t.user_id)}" data-ticket-pref="${t.pref_index}">${lockMark}${escapeHtml(t.display_name || t.owner_name || t.user_id)} <span class="muted-text">(${t.pref_index})</span></button>`;
+            })
+            .join('');
           return `<tr>
-            <td class="cell-num">${escapeHtml(s.play_date)}</td>
-            <td class="cell-num">${escapeHtml(s.slot_label)}</td>
-            <td>${escapeHtml(s.park_name)}</td>
-            <td class="cell-num">${s.target}</td>
-            <td class="cell-num">${s.assigned}</td>
-            <td><span class="status-pill ${pillClass}">${diffLabel}</span></td>
+            <td class="cell-num">${escapeHtml(row.date_label || row.play_date)}<div class="cell-subline">${escapeHtml(row.slot_label)}</div></td>
+            <td>${escapeHtml(row.park_name)}${row.is_orphaned ? '<div class="cell-subline">計画外</div>' : ''}</td>
+            <td class="cell-num"><span class="ds-badge ${badgeCls}">${row.target} / ${row.assigned}</span></td>
+            <td><div class="ticket-pills-wrap">${pills || '<span class="muted-text">未割り振り</span>'}</div></td>
           </tr>`;
         })
         .join('');
+
+      slotsBody.querySelectorAll('.ticket-pill').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const uid = btn.dataset.ticketUid;
+          const pi = Number(btn.dataset.ticketPref);
+          const allT = (data.slot_rows || []).flatMap((r) => r.tickets || []);
+          const ticket = allT.find((t) => t.user_id === uid && Number(t.pref_index) === pi);
+          if (ticket) openStep3EditPanel(ticket);
+        });
+      });
     }
   }
 
-  qs('alloc-count-label').textContent = String(data.allocations.length);
-  const listBody = qs('alloc-list-tbody');
-  if (!listBody) return;
-  if (!data.allocations.length) {
-    listBody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text-secondary);padding:24px;">割り振りデータがありません。「夕方分を自動割り振り」を押してください。</td></tr>';
-    return;
+  // People table
+  const pplBody = qs('step3-people-tbody');
+  if (pplBody) {
+    const pRows = data.account_rows || [];
+    if (!pRows.length) {
+      pplBody.innerHTML = '<tr><td colspan="4" class="muted-text" style="text-align:center;padding:24px;">利用可能な夕方アカウントがありません。</td></tr>';
+    } else {
+      const fmtP = (t) =>
+        t
+          ? `<button type="button" class="ticket-pill ${t.is_locked ? 'is-locked' : ''}" data-ticket-uid="${escapeHtml(t.user_id)}" data-ticket-pref="${t.pref_index}">${escapeHtml(t.date_label || t.play_date)} ${escapeHtml(t.slot_label)} ${escapeHtml(t.park_name)}</button>`
+          : '<span class="muted-text">空き</span>';
+      pplBody.innerHTML = pRows
+        .map(
+          (p) => `<tr>
+            <td><div class="cell-primary">${escapeHtml(p.display_name || p.owner_name)}</div><div class="cell-subline cell-mono">${escapeHtml(p.user_id)}</div></td>
+            <td>${fmtP(p.pref1)}</td>
+            <td>${fmtP(p.pref2)}</td>
+            <td class="cell-num">${p.ticket_count || 0} / 2</td>
+          </tr>`
+        )
+        .join('');
+
+      pplBody.querySelectorAll('.ticket-pill').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const uid = btn.dataset.ticketUid;
+          const pi = Number(btn.dataset.ticketPref);
+          const allT = (data.slot_rows || []).flatMap((r) => r.tickets || []);
+          const ticket = allT.find((t) => t.user_id === uid && Number(t.pref_index) === pi);
+          if (ticket) openStep3EditPanel(ticket);
+        });
+      });
+    }
   }
 
-  const uniqueDates = Array.from(new Set((data.days || []).map((d) => d.play_date)));
-  const daysOpts = (selected) =>
-    uniqueDates
-      .map((pd) => `<option value="${escapeHtml(pd)}" ${pd === selected ? 'selected' : ''}>${escapeHtml(pd)}</option>`)
-      .join('');
+  const resCard = qs('step3-reserved-card');
+  const resChips = qs('step3-reserved-chips');
+  if (resCard && resChips) {
+    const rList = data.reserved_night_accounts || [];
+    resCard.classList.toggle('hidden', rList.length === 0);
+    resChips.innerHTML = rList.map((r) => `<span class="summary-chip">${escapeHtml(r.display_name || r.owner_name)}</span>`).join('');
+  }
+  renderStep3Preview();
+}
 
-  const parkOpts = (selected) =>
-    (data.parks || [])
-      .filter((p) => p.iname)
-      .map((p) => `<option value="${escapeHtml(p.code)}" ${p.code === selected ? 'selected' : ''}>${escapeHtml(p.code === 'hikari' && p.name === '光' ? '光が丘' : p.name)}</option>`)
-      .join('');
+async function loadStep3() {
+  const res = await window.pywebview.api.get_step3_state(state.targetYm, true);
+  if (res && res.ok) renderStep3(res);
+}
 
-  listBody.innerHTML = data.allocations
-    .map((a) => {
-      const phaseLabel = a.phase === 'night' ? '夜追加' : '夕方';
-      return `<tr data-alloc-id="${a.id}">
-        <td class="cell-mono">${escapeHtml(a.user_id)}</td>
-        <td>${escapeHtml(a.owner_name || '')}</td>
-        <td class="cell-num">第${a.pref_index}</td>
-        <td><span class="status-pill ${a.phase === 'night' ? 'warn' : 'ok'}">${phaseLabel}</span></td>
-        <td><select class="input input-date alloc-date">${daysOpts(a.play_date)}</select></td>
+// === STEP 4: EVENING SUBMISSION ===
+function renderStep4(data) {
+  state.step4Data = data;
+  const s = data.summary || {};
+  renderKpiStrip('step4-summary-strip', [
+    { label: '確定版', value: data.alloc_version ? `v${data.alloc_version}` : '未確定' },
+    { label: '合計枠', value: `${s.total_ops || 0} 票` },
+    { label: '未送信・要再送', value: `${s.sendable_count || 0} 票` },
+    { label: '送信済み・一致', value: `${s.sent_or_done_count || 0} 票` },
+    { label: '結果不明(照合対象)', value: `${s.unknown_count || 0} 票` },
+  ]);
+
+  const blk = qs('step4-blockers');
+  if (blk) {
+    const b = data.blockers || [];
+    if (b.length) {
+      blk.innerHTML = `<div>${b.map((x) => escapeHtml(x)).join('<br/>')}</div>`;
+      blk.classList.remove('hidden');
+    } else {
+      blk.classList.add('hidden');
+    }
+  }
+  const startBtn = qs('step4-start-btn');
+  if (startBtn) {
+    startBtn.disabled = !data.can_start_submission;
+    startBtn.textContent = data.is_partial_stopped ? '未送信・残り分を再開' : '夕方申込みを開始';
+  }
+  if (qs('step4-goto-step5-btn')) qs('step4-goto-step5-btn').disabled = !data.can_go_step5;
+
+  const tbody = qs('step4-ops-tbody');
+  if (!tbody) return;
+  const ops = data.ops || [];
+  if (!ops.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="muted-text" style="text-align:center;padding:20px;">Step ③で「④に渡す内容を確定」を押すと対象一覧が生成されます。</td></tr>';
+    return;
+  }
+  const stBadge = {
+    pending: ['ds-badge-neutral', '未送信'],
+    planned: ['ds-badge-neutral', '未送信'],
+    sending: ['ds-badge-info', '送信中'],
+    applied: ['ds-badge-ok', '送信済み'],
+    completed_screen: ['ds-badge-ok', '完了画面確認'],
+    matched: ['ds-badge-ok', 'サイト一致'],
+    stopped: ['ds-badge-warn', '途中停止'],
+    retryable: ['ds-badge-warn', '再試行可能'],
+    unknown: ['ds-badge-danger', '結果不明'],
+    not_applied: ['ds-badge-danger', '未反映'],
+    skipped: ['ds-badge-neutral', '見送り'],
+  };
+  tbody.innerHTML = ops
+    .map((op) => {
+      const [cls, lbl] = stBadge[op.status] || ['ds-badge-neutral', op.status];
+      return `<tr data-op-uid="${escapeHtml(op.op_uid)}">
+        <td><div class="cell-primary">${escapeHtml(op.owner_name || op.user_id)}</div><div class="cell-subline cell-mono">${escapeHtml(op.user_id)}</div></td>
+        <td>${escapeHtml(formatShortDate(op.play_date))} ${escapeHtml(op.slot_label)}<div class="cell-subline">${escapeHtml(op.park_name)}</div></td>
+        <td class="cell-num">第${op.pref_index}</td>
+        <td><span class="ds-badge ${cls}">${escapeHtml(lbl)}</span>${op.last_error ? `<div class="cell-subline">${escapeHtml(op.last_error)}</div>` : ''}</td>
+        <td class="cell-num">${op.attempt_count || 0}</td>
         <td>
-          <select class="input alloc-slot">
-            <option value="5" ${Number(a.slot_row) === 5 ? 'selected' : ''}>17:00-19:00</option>
-            <option value="6" ${Number(a.slot_row) === 6 ? 'selected' : ''}>19:00-21:00</option>
-          </select>
+          <div class="toolbar-actions">
+            <button type="button" class="btn btn-ghost btn-sm s4-mark-btn" data-outcome="applied">送信済</button>
+            <button type="button" class="btn btn-ghost btn-sm s4-mark-btn" data-outcome="unknown">結果不明</button>
+            <button type="button" class="btn btn-ghost btn-sm s4-mark-btn" data-outcome="skipped">見送る</button>
+          </div>
         </td>
-        <td><select class="input alloc-park">${parkOpts(a.park_code)}</select></td>
-        <td><input type="checkbox" class="alloc-lock" ${a.locked ? 'checked' : ''} /></td>
       </tr>`;
     })
     .join('');
 
-  listBody.querySelectorAll('tr[data-alloc-id]').forEach((tr) => {
-    const allocId = Number(tr.dataset.allocId);
-    const updateRow = async () => {
-      const payload = {
-        play_date: tr.querySelector('.alloc-date').value,
-        slot_row: Number(tr.querySelector('.alloc-slot').value),
-        park_code: tr.querySelector('.alloc-park').value,
-        locked: tr.querySelector('.alloc-lock').checked ? 1 : 0,
-      };
-      const res = await window.pywebview.api.update_allocation(allocId, payload);
-      if (!res.ok) await showAlert('更新エラー', res.message || '変更できませんでした。');
-      await loadAllocations();
-    };
-    tr.querySelector('.alloc-date').addEventListener('change', updateRow);
-    tr.querySelector('.alloc-slot').addEventListener('change', updateRow);
-    tr.querySelector('.alloc-park').addEventListener('change', updateRow);
-    tr.querySelector('.alloc-lock').addEventListener('change', updateRow);
+  tbody.querySelectorAll('.s4-mark-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const uid = btn.closest('tr').dataset.opUid;
+      const outcome = btn.dataset.outcome;
+      const res = await window.pywebview.api.record_evening_op_outcome(state.targetYm, {
+        op_uid: uid,
+        outcome,
+      });
+      if (res && res.state) renderStep4(res.state);
+      else await loadStep4();
+      await loadMonthlyResumeSummary();
+    });
   });
 }
 
-async function loadAllocations(warnings = []) {
-  const data = await window.pywebview.api.list_allocations(state.targetYm);
-  if (data && data.ok) renderAllocations(data, warnings);
+async function loadStep4() {
+  const res = await window.pywebview.api.get_step4_state(state.targetYm);
+  if (res && res.ok) renderStep4(res);
+}
+
+// === STEP 5: EVENING RECONCILIATION ===
+function renderStep5(data) {
+  state.step5Data = data;
+  const s = data.summary || {};
+  renderKpiStrip('step5-summary-strip', [
+    { label: '計画数', value: `${s.total_planned || 0} 票` },
+    { label: 'サイト一致', value: `${s.matched_count || 0} 票` },
+    { label: '未反映・要確認', value: `${(s.missing_count || 0) + (s.unverified_count || 0)} 件` },
+    { label: '取得失敗', value: `${s.fetch_failed_count || 0} 件` },
+    { label: '予定外／他種目', value: `${s.extra_count || 0} / ${s.other_scope_count || 0} 件` },
+  ]);
+
+  const slotsBody = qs('step5-slots-tbody');
+  if (slotsBody) {
+    const rows = data.per_slot_summary || [];
+    slotsBody.innerHTML = rows.length
+      ? rows
+          .map(
+            (r) => `<tr>
+              <td class="cell-num">${escapeHtml(formatShortDate(r.play_date))}</td>
+              <td>${escapeHtml(r.slot_label)}</td>
+              <td>${escapeHtml(r.park_name)}</td>
+              <td class="cell-num">${r.planned_count}</td>
+              <td class="cell-num"><strong>${r.confirmed_count}</strong></td>
+              <td class="cell-num">${r.missing_count}</td>
+              <td class="cell-num">${r.skipped_count}</td>
+            </tr>`
+          )
+          .join('')
+      : '<tr><td colspan="7" class="muted-text" style="text-align:center;padding:18px;">照合対象枠がありません。</td></tr>';
+  }
+
+  const issues = [...(data.missing_ops || []), ...(data.unverified_ops || []), ...(data.fetch_failed_ops || [])];
+  const issuesCard = qs('step5-issues-card');
+  const issuesBody = qs('step5-issues-tbody');
+  if (issuesCard && issuesBody) {
+    issuesCard.classList.toggle('hidden', issues.length === 0);
+    issuesBody.innerHTML = issues
+      .map(
+        (op) => `<tr data-op-uid="${escapeHtml(op.op_uid)}">
+          <td>${escapeHtml(op.owner_name || op.user_id)} <span class="cell-subline cell-mono">${escapeHtml(op.user_id)}</span></td>
+          <td>${escapeHtml(formatShortDate(op.play_date))} ${escapeHtml(op.slot_label)} ${escapeHtml(op.park_name)}</td>
+          <td><span class="ds-badge ds-badge-warn">${escapeHtml(op.status)}</span> <span class="cell-subline">${escapeHtml(op.fetch_error || op.last_error || '')}</span></td>
+          <td><button type="button" class="btn btn-ghost btn-sm s5-skip-btn">今回は見送る</button></td>
+        </tr>`
+      )
+      .join('');
+    issuesBody.querySelectorAll('.s5-skip-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const opUid = btn.closest('tr').dataset.opUid;
+        const res = await window.pywebview.api.record_unapplied_skip(state.targetYm, opUid, '今回は見送る');
+        if (res && res.state) renderStep5(res.state);
+        await loadMonthlyResumeSummary();
+      });
+    });
+  }
+
+  const extras = data.extra_observations || [];
+  const extraCard = qs('step5-extra-card');
+  const extraBody = qs('step5-extra-tbody');
+  if (extraCard && extraBody) {
+    extraCard.classList.toggle('hidden', extras.length === 0);
+    extraBody.innerHTML = extras
+      .map(
+        (ex, idx) => `<tr data-ex-idx="${idx}">
+          <td>${escapeHtml(ex.owner_name || ex.user_id)}</td>
+          <td>${escapeHtml(formatShortDate(ex.play_date))} ${escapeHtml(ex.slot_label)} ${escapeHtml(ex.park_name)}</td>
+          <td>${escapeHtml(ex.sport || 'テニス')}</td>
+          <td>
+            <div class="toolbar-actions">
+              <button type="button" class="btn btn-primary btn-sm s5-adopt-btn">この月に編入</button>
+              <button type="button" class="btn btn-ghost btn-sm s5-ignore-btn">対象外にする</button>
+            </div>
+          </td>
+        </tr>`
+      )
+      .join('');
+    extraBody.querySelectorAll('.s5-adopt-btn, .s5-ignore-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const idx = Number(btn.closest('tr').dataset.exIdx);
+        const ex = extras[idx];
+        if (!ex) return;
+        const adopt = btn.classList.contains('s5-adopt-btn');
+        const res = await window.pywebview.api.adopt_observed_application(state.targetYm, {
+          user_id: ex.user_id,
+          play_date: ex.play_date,
+          slot_row: ex.slot_row,
+          park_code: ex.park_code,
+          adopt,
+        });
+        if (res && res.state) renderStep5(res.state);
+        await loadMonthlyResumeSummary();
+      });
+    });
+  }
+
+  const others = data.other_scope_observations || [];
+  const otherCard = qs('step5-other-card');
+  const otherList = qs('step5-other-list');
+  if (otherCard && otherList) {
+    otherCard.classList.toggle('hidden', others.length === 0);
+    otherList.innerHTML = others
+      .map((o) => `<span class="summary-chip">${escapeHtml(o.reason || '対象外')}: ${escapeHtml(o.owner_name || o.user_id)} ${escapeHtml(o.play_date || '')} (${escapeHtml(o.sport || '')})</span>`)
+      .join('');
+  }
+}
+
+async function loadStep5() {
+  const res = await window.pywebview.api.get_step5_state(state.targetYm);
+  if (res && res.ok) renderStep5(res);
+}
+
+// === STEP 6: NIGHT ADJUSTMENT ===
+function renderStep6(data) {
+  state.step6Data = data;
+  const warnEl = qs('step6-warnings');
+  const allW = [
+    ...(data.step5_warnings || []),
+    ...(data.count_warnings || []),
+    ...(data.validation_errors || []),
+    ...(data.shortage_warnings || []),
+    ...(data.below_min_votes_warnings || []),
+  ];
+  if (warnEl) {
+    if (allW.length) {
+      warnEl.innerHTML = `<div>${allW.map((w) => escapeHtml(w)).join('<br/>')}</div>`;
+      warnEl.classList.remove('hidden');
+    } else {
+      warnEl.classList.add('hidden');
+    }
+  }
+
+  const mBody = qs('step6-matrix-tbody');
+  if (mBody) {
+    const rows = data.slot_matrix || [];
+    mBody.innerHTML = rows.length
+      ? rows
+          .map(
+            (r) => `<tr>
+              <td class="cell-num">${escapeHtml(formatShortDate(r.play_date))} ${escapeHtml(r.slot_label)}</td>
+              <td>${escapeHtml(r.park_name)}</td>
+              <td class="cell-num">${r.desired_courts}面</td>
+              <td class="cell-num">${r.evening_confirmed_count}票</td>
+              <td class="cell-num">${r.site_total_count === null || r.site_total_count === undefined ? '未取得' : `${r.site_total_count}票`}${r.count_inconsistent ? ' <span class="ds-badge ds-badge-danger">不整合</span>' : ''}</td>
+              <td class="cell-num">${r.other_orgs_count === null || r.other_orgs_count === undefined ? '—' : `${r.other_orgs_count}票`}</td>
+              <td class="cell-num">${r.recommended_votes === null || r.recommended_votes === undefined ? '—' : `${r.recommended_votes}票`}</td>
+              <td class="cell-num"><strong>${r.resulting_votes}票</strong></td>
+              <td class="cell-num">${r.shortage_against_desired > 0 ? `<span class="ds-badge ds-badge-warn">不足${r.shortage_against_desired}</span>` : '<span class="ds-badge ds-badge-ok">充足</span>'}</td>
+            </tr>`
+          )
+          .join('')
+      : '<tr><td colspan="9" class="muted-text" style="text-align:center;padding:18px;">比較対象の枠がありません。</td></tr>';
+  }
+
+  // Proposal form dropdowns
+  const uSel = qs('step6-prop-user');
+  if (uSel) {
+    const pool = (data.account_pool || []).filter((a) => a.usable);
+    uSel.innerHTML = pool.length
+      ? pool.map((a) => `<option value="${escapeHtml(a.user_id)}">${escapeHtml(a.owner_name || a.user_id)}${a.reserve_for_night ? ' [夜温存]' : ''} (残${a.remaining_capacity}枠)</option>`).join('')
+      : '<option value="">利用可能な名義がありません</option>';
+  }
+  const sSel = qs('step6-prop-source');
+  if (sSel) {
+    const evs = data.confirmed_evening || [];
+    sSel.innerHTML = '<option value="">（追加のみ／元枠なし）</option>' +
+      evs.map((e) => `<option value="${escapeHtml(e.op_uid)}">${escapeHtml(e.owner_name || e.user_id)}: ${escapeHtml(formatShortDate(e.play_date))} ${escapeHtml(e.slot_label)} ${escapeHtml(e.park_name)}</option>`).join('');
+  }
+  const dSel = qs('step6-prop-date');
+  if (dSel) {
+    const dates = Array.from(new Set((data.slot_matrix || []).map((r) => r.play_date).filter(Boolean))).sort();
+    dSel.innerHTML = dates.length
+      ? dates.map((d) => `<option value="${escapeHtml(d)}">${escapeHtml(formatShortDate(d))}</option>`).join('')
+      : '<option value="">日付なし</option>';
+  }
+  const pSel = qs('step6-prop-park');
+  if (pSel) {
+    const parksMap = new Map();
+    (data.slot_matrix || []).forEach((r) => {
+      if (r.park_code) parksMap.set(r.park_code, r.park_name);
+    });
+    if (!parksMap.size) {
+      parksMap.set('sarue', '猿江');
+      parksMap.set('hikari', '光が丘');
+      parksMap.set('toneri', '舎人');
+    }
+    pSel.innerHTML = Array.from(parksMap.entries())
+      .map(([c, n]) => `<option value="${escapeHtml(c)}">${escapeHtml(n)}</option>`)
+      .join('');
+  }
+
+  const pBody = qs('step6-proposals-tbody');
+  if (pBody) {
+    const props = data.proposals || [];
+    pBody.innerHTML = props.length
+      ? props
+          .map(
+            (p) => `<tr data-prop-id="${p.proposal_id}">
+              <td>${escapeHtml(p.action_type === 'add' ? '追加' : p.action_type === 'cancel' ? '取消' : '移動')}</td>
+              <td>${escapeHtml(p.owner_name || p.user_id)}</td>
+              <td>${p.source_play_date ? `${escapeHtml(formatShortDate(p.source_play_date))} ${escapeHtml(p.source_park_name)}` : '—'}</td>
+              <td>${p.action_type === 'cancel' ? 'なし（取消）' : `${escapeHtml(formatShortDate(p.play_date))} ${escapeHtml(p.slot_label)} ${escapeHtml(p.park_name)}`}</td>
+              <td><span class="ds-badge ds-badge-neutral">${escapeHtml(p.status)}</span></td>
+              <td><button type="button" class="btn btn-danger btn-sm s6-del-prop-btn">削除</button></td>
+            </tr>`
+          )
+          .join('')
+      : '<tr><td colspan="6" class="muted-text" style="text-align:center;padding:18px;">追加・変更の提案はありません（このまま「夕方通りで確定」も選べます）。</td></tr>';
+
+    pBody.querySelectorAll('.s6-del-prop-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const pid = Number(btn.closest('tr').dataset.propId);
+        const res = await window.pywebview.api.delete_night_proposal(state.targetYm, pid);
+        if (res && res.state) renderStep6(res.state);
+      });
+    });
+  }
+}
+
+async function loadStep6() {
+  const res = await window.pywebview.api.get_step6_state(state.targetYm);
+  if (res && res.ok) renderStep6(res);
+}
+
+// === STEP 7: NIGHT EXECUTION & RESUME ===
+function renderStep7(data) {
+  state.step7Data = data;
+  const skipBanner = qs('step7-skip-banner');
+  if (skipBanner) {
+    if (data.skipped_entire_step7) {
+      skipBanner.textContent = '⑥で「変更なし（夕方通りで確定）」を選んだため、⑦の夜追加はスキップ済みです。そのまま⑧へ進めます。';
+      skipBanner.classList.remove('hidden');
+    } else {
+      skipBanner.classList.add('hidden');
+    }
+  }
+  const b = data.status_buckets || {};
+  renderKpiStrip('step7-summary-strip', [
+    { label: '未送信', value: `${b.unsent || 0} 件` },
+    { label: '手作業対応', value: `${b.manual || 0} 件` },
+    { label: '送信済・不明', value: `${b.sent || 0} 件` },
+    { label: '反映済み', value: `${b.reflected || 0} 件` },
+    { label: '見送り', value: `${b.skipped || 0} 件` },
+  ]);
+
+  const moveCard = qs('step7-move-card');
+  const moveBody = qs('step7-move-tbody');
+  if (moveCard && moveBody) {
+    const moves = data.move_resume_states || [];
+    moveCard.classList.toggle('hidden', moves.length === 0);
+    moveBody.innerHTML = moves
+      .map(
+        (m) => `<tr>
+          <td>${escapeHtml(m.owner_name || m.user_id)}</td>
+          <td>${escapeHtml(formatShortDate(m.orig.play_date))} ${escapeHtml(m.orig.park_name)} (${m.orig.present === null ? '未確認' : m.orig.present ? 'あり' : 'なし'})</td>
+          <td>${escapeHtml(formatShortDate(m.dest.play_date))} ${escapeHtml(m.dest.park_name)} (${m.dest.present === null ? '未確認' : m.dest.present ? 'あり' : 'なし'})</td>
+          <td><span class="ds-badge ${m.resume_state === 'move_completed' ? 'ds-badge-ok' : m.resume_state === 'unknown' ? 'ds-badge-danger' : 'ds-badge-warn'}">${escapeHtml(m.label)}</span></td>
+        </tr>`
+      )
+      .join('');
+  }
+
+  const tbody = qs('step7-ops-tbody');
+  if (!tbody) return;
+  const ops = data.ops || [];
+  if (!ops.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="muted-text" style="text-align:center;padding:18px;">夜変更の操作はありません。</td></tr>';
+    return;
+  }
+  tbody.innerHTML = ops
+    .map(
+      (op) => `<tr data-op-uid="${escapeHtml(op.op_uid)}">
+        <td>${op.op_type === 'manual_cancel' ? '<span class="ds-badge ds-badge-warn">手動取消</span>' : '<span class="ds-badge ds-badge-info">夜追加</span>'}</td>
+        <td>${escapeHtml(op.owner_name || op.user_id)}</td>
+        <td>${escapeHtml(formatShortDate(op.play_date))} ${escapeHtml(op.slot_label)} ${escapeHtml(op.park_name)}</td>
+        <td><span class="ds-badge ds-badge-neutral">${escapeHtml(op.display_status || op.status)}</span></td>
+        <td>
+          <div class="toolbar-actions">
+            ${
+              op.op_type === 'manual_cancel'
+                ? '<button type="button" class="btn btn-primary btn-sm s7-manual-done-btn">手動取消完了</button>'
+                : '<button type="button" class="btn btn-ghost btn-sm s7-mark-btn" data-outcome="applied">送信済</button>'
+            }
+            <button type="button" class="btn btn-ghost btn-sm s7-mark-btn" data-outcome="skipped">見送る</button>
+          </div>
+        </td>
+      </tr>`
+    )
+    .join('');
+
+  tbody.querySelectorAll('.s7-manual-done-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const opUid = btn.closest('tr').dataset.opUid;
+      const res = await window.pywebview.api.mark_night_manual_done(state.targetYm, opUid);
+      if (res && res.state) renderStep7(res.state);
+      await loadMonthlyResumeSummary();
+    });
+  });
+  tbody.querySelectorAll('.s7-mark-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const opUid = btn.closest('tr').dataset.opUid;
+      const outcome = btn.dataset.outcome;
+      const res = await window.pywebview.api.record_night_op_outcome(state.targetYm, { op_uid: opUid, outcome });
+      if (res && res.state) renderStep7(res.state);
+      await loadMonthlyResumeSummary();
+    });
+  });
+}
+
+async function loadStep7() {
+  const res = await window.pywebview.api.get_step7_state(state.targetYm);
+  if (res && res.ok) renderStep7(res);
+}
+
+// === STEP 8: LOTTERY OUTCOMES ===
+function renderStep8(data) {
+  state.step8Data = data;
+  const s = data.summary || {};
+  renderKpiStrip('step8-summary-strip', [
+    { label: '確認対象', value: `${s.total_checked || 0} 件` },
+    { label: '当選', value: `${s.won_count || 0} 件` },
+    { label: '落選', value: `${s.lose_count || 0} 件` },
+    { label: '未確認', value: `${s.unconfirmed_count || 0} 件` },
+    { label: '既予約済み', value: `${s.already_reserved_count || 0} 件` },
+  ]);
+  const lostBanner = qs('step8-all-lost-banner');
+  if (lostBanner) {
+    if (s.all_lost) {
+      lostBanner.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;"><span>全件落選が確認されました（⑨⑩を省略して⑪で0面完了を記録できます）。</span><button id="step8-skip-to-11-btn" type="button" class="btn btn-primary btn-sm">⑪ 完了記録へ</button></div>`;
+      lostBanner.classList.remove('hidden');
+      const b = qs('step8-skip-to-11-btn');
+      if (b) b.addEventListener('click', () => switchTab('step11'));
+    } else {
+      lostBanner.classList.add('hidden');
+    }
+  }
+  const tbody = qs('step8-outcomes-tbody');
+  if (!tbody) return;
+  const rows = data.outcomes || [];
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="muted-text" style="text-align:center;padding:20px;">「当落を取り込み照合」を押すと最終申込みの当落が表示されます。</td></tr>';
+    return;
+  }
+  const stMap = {
+    won: ['ds-badge-ok', '当選'],
+    lose: ['ds-badge-neutral', '落選'],
+    unconfirmed: ['ds-badge-warn', '未確認（落選扱いにしません）'],
+  };
+  tbody.innerHTML = rows
+    .map((o) => {
+      const [cls, lbl] = stMap[o.outcome_status] || ['ds-badge-neutral', o.outcome_status];
+      return `<tr>
+        <td>${escapeHtml(o.owner_name || o.user_id)} <span class="cell-subline cell-mono">${escapeHtml(o.user_id)}</span></td>
+        <td>${escapeHtml(formatShortDate(o.play_date))} ${escapeHtml(o.slot_label)} ${escapeHtml(o.park_name)}</td>
+        <td><span class="ds-badge ${cls}">${escapeHtml(lbl)}</span></td>
+        <td>${escapeHtml(o.reservation_status === 'verified_reserved' ? 'すでに予約確認済み' : '—')}</td>
+        <td class="cell-subline">${escapeHtml(o.notes || '')}</td>
+      </tr>`;
+    })
+    .join('');
+}
+
+async function loadStep8() {
+  const res = await window.pywebview.api.get_step8_state(state.targetYm);
+  if (res && res.ok) renderStep8(res);
+}
+
+// === STEP 9: WIN SELECTION ===
+function renderStep9(data) {
+  state.step9Data = data;
+  const s = data.summary || {};
+  renderKpiStrip('step9-summary-strip', [
+    { label: '当選合計', value: `${s.won_count || 0} 件` },
+    { label: '確保する', value: `${s.selected_count || 0} 件` },
+    { label: '見送る', value: `${s.skipped_count || 0} 件` },
+    { label: '未選択', value: `${s.pending_count || 0} 件` },
+  ]);
+  const cont = qs('step9-groups-container');
+  if (!cont) return;
+  const groups = (data.slot_groups || []).filter((g) => g.won_count > 0);
+  if (!groups.length) {
+    cont.innerHTML = '<div class="ledger-card card-pad muted-text" style="text-align:center;">選択できる当選枠はありません。</div>';
+    return;
+  }
+  cont.innerHTML = groups
+    .map((g) => {
+      const gapText =
+        g.gap_against_desired === 0
+          ? '<span class="ds-badge ds-badge-ok">希望ぴったり</span>'
+          : g.gap_against_desired < 0
+            ? `<span class="ds-badge ds-badge-warn">あと ${Math.abs(g.gap_against_desired)} 面不足</span>`
+            : `<span class="ds-badge ds-badge-info">希望より +${g.gap_against_desired} 面</span>`;
+      const itemsHtml = g.items
+        .map(
+          (w) => `<div class="step9-win-row" data-outcome-uid="${escapeHtml(w.outcome_uid)}">
+            <div>
+              <strong>${escapeHtml(w.owner_name || w.user_id)}</strong>
+              <span class="cell-subline cell-mono">${escapeHtml(w.user_id)}</span>
+            </div>
+            <div class="toolbar-actions">
+              <button type="button" class="btn ${w.selection_status === 'confirm' ? 'btn-primary' : 'btn-ghost'} btn-sm s9-pick-btn" data-dec="confirm">確保する</button>
+              <button type="button" class="btn ${w.selection_status === 'skip' ? 'btn-danger' : 'btn-ghost'} btn-sm s9-pick-btn" data-dec="skip">見送る</button>
+              <button type="button" class="btn ${w.selection_status === 'unselected' ? 'btn-ghost' : 'btn-ghost'} btn-sm s9-pick-btn" data-dec="unselected">未判断に戻す</button>
+            </div>
+          </div>`
+        )
+        .join('');
+      return `<div class="step9-group-card">
+        <div class="step9-group-head">
+          <div><strong>${escapeHtml(formatShortDate(g.play_date))} ${escapeHtml(g.slot_label)} ${escapeHtml(g.park_name)}</strong>　希望 ${g.desired_courts}面 ／ 当選 ${g.won_count}件 ／ 選択 ${g.selected_count}件</div>
+          <div>${gapText}</div>
+        </div>
+        ${itemsHtml}
+      </div>`;
+    })
+    .join('');
+
+  cont.querySelectorAll('.s9-pick-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const uid = btn.closest('.step9-win-row').dataset.outcomeUid;
+      const dec = btn.dataset.dec;
+      const res = await window.pywebview.api.toggle_win_selection(state.targetYm, uid, dec);
+      if (res && res.state) renderStep9(res.state);
+      await loadMonthlyResumeSummary();
+    });
+  });
+}
+
+async function loadStep9() {
+  const res = await window.pywebview.api.get_step9_state(state.targetYm);
+  if (res && res.ok) renderStep9(res);
+}
+
+// === STEP 10: WIN CONFIRMATION (CAPTURE SAFE) ===
+function renderStep10(data) {
+  state.step10Data = data;
+  const sBanner = qs('step10-safety-banner');
+  if (sBanner) sBanner.textContent = data.safety_notice || '';
+  const s = data.summary || {};
+  renderKpiStrip('step10-summary-strip', [
+    { label: '確保選択枠', value: `${s.total_selected || 0} 件` },
+    { label: '確定記録済み', value: `${s.confirmed_count || 0} 件` },
+    { label: 'DOM採取のみ', value: `${s.captured_count || 0} 件` },
+    { label: '未完了・要入力', value: `${s.pending_input_count || 0} 件` },
+  ]);
+
+  const tbody = qs('step10-items-tbody');
+  if (!tbody) return;
+  const items = data.items || [];
+  if (!items.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="muted-text" style="text-align:center;padding:20px;">⑨で確保に選んだ当選枠がありません。</td></tr>';
+    return;
+  }
+  tbody.innerHTML = items
+    .map((it) => {
+      const f = it.confirm_form || {};
+      const badgeCls = it.confirm_status === 'confirmed' ? 'ds-badge-ok' : it.confirm_status === 'captured' ? 'ds-badge-info' : 'ds-badge-neutral';
+      const badgeTxt = it.confirm_status === 'confirmed' ? '確定記録済' : it.confirm_status === 'captured' ? '採取済' : '未記録';
+      return `<tr data-outcome-uid="${escapeHtml(it.outcome_uid)}">
+        <td>${escapeHtml(it.owner_name || it.user_id)}${it.multi_win_same_user ? '<span class="multi-win-note">同人複数当選</span>' : ''}<div class="cell-subline cell-mono">${escapeHtml(it.user_id)}</div></td>
+        <td>${escapeHtml(formatShortDate(it.play_date))} ${escapeHtml(it.slot_label)}<div class="cell-subline">${escapeHtml(it.park_name)}</div></td>
+        <td><input type="text" class="input input-full s10-purpose" value="${escapeHtml(f.purpose || '')}" placeholder="サイト上の利用目的" /></td>
+        <td><input type="number" min="1" class="input input-full s10-people" value="${escapeHtml(f.people_count || '')}" placeholder="人数" /></td>
+        <td><input type="text" class="input input-full s10-resno" value="${escapeHtml(it.reservation_no || f.reservation_no || '')}" placeholder="任意" /></td>
+        <td>
+          <div class="toolbar-actions">
+            <span class="ds-badge ${badgeCls}">${escapeHtml(badgeTxt)}</span>
+            <button type="button" class="btn btn-primary btn-sm s10-confirm-btn">確定記録</button>
+          </div>
+        </td>
+      </tr>`;
+    })
+    .join('');
+
+  tbody.querySelectorAll('.s10-confirm-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const tr = btn.closest('tr');
+      const uid = tr.dataset.outcomeUid;
+      const purpose = tr.querySelector('.s10-purpose').value;
+      const peopleRaw = tr.querySelector('.s10-people').value;
+      const resNo = tr.querySelector('.s10-resno').value;
+      const res = await window.pywebview.api.record_win_confirmation(state.targetYm, uid, {
+        status: 'confirmed',
+        purpose,
+        people_count: peopleRaw ? Number(peopleRaw) : null,
+        reservation_no: resNo,
+      });
+      if (!res || !res.ok) {
+        await showAlert('入力確認', (res && res.message) || '利用目的と予定人数を確認してください。');
+        return;
+      }
+      if (res.state) renderStep10(res.state);
+      await loadMonthlyResumeSummary();
+    });
+  });
+}
+
+async function loadStep10() {
+  const res = await window.pywebview.api.get_step10_state(state.targetYm);
+  if (res && res.ok) renderStep10(res);
+}
+
+// === STEP 11: RESERVATION RECONCILIATION & CLOSE ===
+function renderStep11(data) {
+  state.step11Data = data;
+  const s = data.summary || {};
+  renderKpiStrip('step11-summary-strip', [
+    { label: '希望計', value: `${s.total_desired_courts || 0} 面` },
+    { label: '予約確認済', value: `${s.total_verified_courts || 0} 面` },
+    { label: '不足合計(非相殺)', value: `${s.total_shortage || 0} 面` },
+    { label: '超過合計', value: `${s.total_excess || 0} 面` },
+    { label: '反映待ち', value: `${s.pending_reflection_count || 0} 件` },
+  ]);
+
+  const closedBanner = qs('step11-closed-banner');
+  if (closedBanner) {
+    if (data.month_closed) {
+      closedBanner.textContent = `${formatYmLabel(data.target_ym)} は締め完了済みです（${data.month_closed_at}）。`;
+      closedBanner.classList.remove('hidden');
+    } else {
+      closedBanner.classList.add('hidden');
+    }
+  }
+
+  const alertsEl = qs('step11-alerts-banner');
+  if (alertsEl) {
+    const msgs = [];
+    if (s.pending_reflection_count > 0) msgs.push(`反映待ち ${s.pending_reflection_count} 件（サイトに掲載されるまで確定済みにしません）`);
+    if (s.duplicate_count > 0) msgs.push(`同日時の重複予約 ${s.duplicate_count} 件`);
+    if (s.duplicate_rows_count > 0) msgs.push(`同一予約の重複行 ${s.duplicate_rows_count} 件を1面として集計済み`);
+    if (s.fetch_failed_count > 0) msgs.push(`取得失敗 ${s.fetch_failed_count} 件`);
+    if (s.other_scope_count > 0) msgs.push(`対象外(他月/他種目) ${s.other_scope_count} 件は集計から除外`);
+    if (msgs.length) {
+      alertsEl.textContent = msgs.join(' ／ ');
+      alertsEl.classList.remove('hidden');
+    } else {
+      alertsEl.classList.add('hidden');
+    }
+  }
+
+  const tbody = qs('step11-slots-tbody');
+  if (!tbody) return;
+  const rows = data.slot_reconciliation || [];
+  tbody.innerHTML = rows.length
+    ? rows
+        .map(
+          (r) => `<tr>
+            <td class="cell-num">${escapeHtml(formatShortDate(r.play_date))}</td>
+            <td>${escapeHtml(r.slot_label)}</td>
+            <td>${escapeHtml(r.park_name)}</td>
+            <td class="cell-num">${r.desired_courts}</td>
+            <td class="cell-num">${r.selected_count}</td>
+            <td class="cell-num"><strong>${r.verified_reserved_count}</strong></td>
+            <td class="cell-num">${r.pending_reflection_count}</td>
+            <td class="cell-num">${r.shortage > 0 ? `<span class="ds-badge ds-badge-warn">${r.shortage}</span>` : '0'}</td>
+            <td class="cell-num">${r.excess > 0 ? `<span class="ds-badge ds-badge-info">+${r.excess}</span>` : '0'}</td>
+          </tr>`
+        )
+        .join('')
+    : '<tr><td colspan="9" class="muted-text" style="text-align:center;padding:20px;">対象月の枠データがありません。</td></tr>';
+}
+
+async function loadStep11() {
+  const res = await window.pywebview.api.get_step11_state(state.targetYm);
+  if (res && res.ok) renderStep11(res);
 }
 
 // === TAB 5 (EXISTING RESULTS) ===
@@ -2134,6 +3051,7 @@ async function applyTargetYm(newYm) {
     state.step2EditingEventId = null;
     populateYearMonthControls(state.targetYm);
     await loadAccountWorkspaceSummary();
+    await loadMonthlyResumeSummary();
     if (state.activeWorkspace === 'monthly') switchTab(state.activeTab);
   }
 }
@@ -2195,6 +3113,7 @@ async function init() {
   if (initial.recoveryNotice) await showAlert('設定の復旧', initial.recoveryNotice);
   await loadAccountWorkspaceSummary();
   await loadStep1();
+  await loadMonthlyResumeSummary();
   runUpdateCheck(true).catch(() => {});
 }
 
@@ -2576,41 +3495,275 @@ qs('handoff-commit-btn').addEventListener('click', async () => {
   switchTab('alloc');
 });
 
-// Tab 3 (Alloc) events
-qs('alloc-auto-evening-btn').addEventListener('click', async () => {
-  const res = await window.pywebview.api.run_auto_allocate(state.targetYm, 'evening');
-  if (!res.ok) {
-    await showAlert('自動割り振りエラー', res.message || '失敗しました。');
+// Resume & Step 3-11 events
+const bindClick = (id, fn) => {
+  const el = qs(id);
+  if (el) el.addEventListener('click', fn);
+};
+
+bindClick('resume-cta-btn', () => {
+  const tab = (qs('resume-cta-btn') && qs('resume-cta-btn').dataset.gotoTab) || 'step1';
+  switchTab(tab);
+});
+
+qsa('#step3-view-tabs [data-step3-view]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.step3View = btn.dataset.step3View;
+    if (state.step3Data) renderStep3(state.step3Data);
+  });
+});
+bindClick('step3-preview-btn', async () => {
+  const pv = await window.pywebview.api.preview_step3_recalculation(state.targetYm, null);
+  if (pv && pv.ok) {
+    state.step3Preview = pv;
+    renderStep3Preview();
+  }
+});
+bindClick('step3-preview-revert-btn', () => {
+  state.step3Preview = null;
+  renderStep3Preview();
+});
+bindClick('step3-preview-apply-btn', async () => {
+  const keys = state.step3Preview ? state.step3Preview.unlock_keys || null : null;
+  const res = await window.pywebview.api.apply_step3_recalculation(state.targetYm, keys);
+  if (!res || !res.ok) {
+    await showAlert('再計算エラー', (res && res.message) || '反映できませんでした。');
     return;
   }
-  renderAllocations(res, res.warnings || []);
+  state.step3Preview = null;
+  if (res.state) renderStep3(res.state);
+  else await loadStep3();
+  await loadMonthlyResumeSummary();
 });
-qs('alloc-auto-night-btn').addEventListener('click', async () => {
-  const res = await window.pywebview.api.run_auto_allocate(state.targetYm, 'night');
-  if (!res.ok) {
-    await showAlert('自動割り振りエラー', res.message || '失敗しました。');
-    return;
-  }
-  renderAllocations(res, res.warnings || []);
+bindClick('step3-edit-close-btn', () => {
+  state.step3EditingTicket = null;
+  if (qs('step3-edit-panel')) qs('step3-edit-panel').classList.add('hidden');
+  if (state.step3Data) renderStep3(state.step3Data);
 });
-qs('alloc-clear-unlocked-btn').addEventListener('click', async () => {
-  const ok = await showConfirm('確認', ['「固定」チェックが付いていない割り振りをクリアしますか？']);
-  if (!ok) return;
-  await window.pywebview.api.clear_allocations(state.targetYm, null, true);
-  await loadAllocations();
+bindClick('step3-move-slot-btn', async () => {
+  if (!state.step3EditingTicket) return;
+  const val = qs('step3-move-slot-select').value;
+  if (!val) return;
+  const [pd, sr, pk] = val.split('|');
+  await runStep3Mutation({
+    op: 'move_slot',
+    user_id: state.step3EditingTicket.user_id,
+    pref_index: state.step3EditingTicket.pref_index,
+    play_date: pd,
+    slot_row: Number(sr),
+    park_code: pk,
+  });
 });
-qs('alloc-clear-all-btn').addEventListener('click', async () => {
-  const ok = await showConfirm('全クリア確認', ['対象月の割り振りをすべて削除しますか？']);
-  if (!ok) return;
-  await window.pywebview.api.clear_allocations(state.targetYm, null);
-  await loadAllocations();
+bindClick('step3-move-person-btn', async () => {
+  if (!state.step3EditingTicket) return;
+  const toUid = qs('step3-move-person-select').value;
+  if (!toUid) return;
+  await runStep3Mutation({
+    op: 'move_person',
+    user_id: state.step3EditingTicket.user_id,
+    pref_index: state.step3EditingTicket.pref_index,
+    to_user_id: toUid,
+  });
 });
-qs('alloc-export-csv-btn').addEventListener('click', async () => {
+bindClick('step3-swap-btn', async () => {
+  if (!state.step3EditingTicket) return;
+  const val = qs('step3-swap-select').value;
+  if (!val) return;
+  const [uidB, piB] = val.split('|');
+  await runStep3Mutation({
+    op: 'swap',
+    user_id: state.step3EditingTicket.user_id,
+    pref_index: state.step3EditingTicket.pref_index,
+    other_user_id: uidB,
+    other_pref_index: Number(piB),
+  });
+});
+bindClick('step3-toggle-lock-btn', async () => {
+  if (!state.step3EditingTicket) return;
+  await runStep3Mutation({
+    op: 'toggle_lock',
+    user_id: state.step3EditingTicket.user_id,
+    pref_index: state.step3EditingTicket.pref_index,
+  });
+});
+bindClick('step3-delete-ticket-btn', async () => {
+  if (!state.step3EditingTicket) return;
+  await runStep3Mutation({
+    op: 'remove',
+    user_id: state.step3EditingTicket.user_id,
+    pref_index: state.step3EditingTicket.pref_index,
+  });
+});
+bindClick('alloc-export-csv-btn', async () => {
   const res = await window.pywebview.api.export_csv_dialog('allocations', state.targetYm);
   if (res.ok) await showAlert('CSV出力', `保存しました: ${res.path}`);
   else if (!res.cancelled) await showAlert('エラー', res.message || '出力に失敗しました。');
 });
-qs('alloc-go-run-btn').addEventListener('click', () => switchTab('run'));
+bindClick('step3-commit-btn', async () => {
+  const res = await window.pywebview.api.commit_step3_handoff(state.targetYm);
+  if (!res || !res.ok) {
+    await showAlert('④へ進めない条件があります', (res && res.message) || '割り振りを確認してください。');
+    return;
+  }
+  await loadMonthlyResumeSummary();
+  switchTab('step4');
+});
+
+// Step 4 events
+bindClick('step4-start-btn', async () => {
+  const resumeOnly = Boolean(state.step4Data && state.step4Data.is_partial_stopped);
+  const res = await window.pywebview.api.start_evening_submission(state.targetYm, { resume_only: resumeOnly });
+  if (!res || !res.ok) {
+    await showAlert('送信開始できません', (res && res.message) || '状態を確認してください。');
+    return;
+  }
+  if (res.state) renderStep4(res.state);
+  await loadMonthlyResumeSummary();
+});
+bindClick('step4-stop-btn', async () => {
+  const res = await window.pywebview.api.mark_evening_ops_stopped(state.targetYm);
+  if (res && res.state) renderStep4(res.state);
+  await loadMonthlyResumeSummary();
+});
+bindClick('step4-run-tool-btn', async () => {
+  const tool = state.tools.find((t) => t.filename === 'tools/抽選申し込み.py');
+  if (tool) {
+    const v = state.step4Data ? String(state.step4Data.alloc_version || '') : '';
+    await handleToolClick(tool, true, { alloc_phase: 'evening', workflow_strict: true, alloc_version: v });
+  }
+});
+bindClick('step4-goto-step5-btn', () => switchTab('step5'));
+
+// Step 5 events
+bindClick('step5-run-tool-btn', async () => {
+  const tool = state.tools.find((t) => t.filename === 'tools/申し込み内容確認.py');
+  if (tool) await handleToolClick(tool, true);
+});
+bindClick('step5-reconcile-btn', async () => {
+  const res = await window.pywebview.api.reconcile_evening_applications(state.targetYm);
+  if (res && res.state) renderStep5(res.state);
+  await loadMonthlyResumeSummary();
+});
+bindClick('step5-goto-step6-btn', () => switchTab('step6'));
+
+// Step 6 events
+bindClick('step6-fetch-counts-btn', async () => {
+  const tool = state.tools.find((t) => t.requiresCountsMode);
+  if (tool) await handleToolClick(tool, true);
+});
+bindClick('step6-prop-add-btn', async () => {
+  const res = await window.pywebview.api.create_or_toggle_night_proposal(state.targetYm, {
+    action_type: qs('step6-prop-kind').value,
+    user_id: qs('step6-prop-user').value,
+    target_op_uid: qs('step6-prop-source').value,
+    play_date: qs('step6-prop-date').value,
+    slot_row: Number(qs('step6-prop-slot').value || 5),
+    park_code: qs('step6-prop-park').value,
+  });
+  if (!res || !res.ok) {
+    await showAlert('提案追加エラー', (res && res.message) || 'この組み合わせは追加できません。');
+    return;
+  }
+  if (res.state) renderStep6(res.state);
+});
+bindClick('step6-keep-btn', async () => {
+  const res = await window.pywebview.api.keep_evening_without_changes(state.targetYm);
+  if (res && res.ok) {
+    await loadMonthlyResumeSummary();
+    switchTab('step7');
+  }
+});
+bindClick('step6-approve-btn', async () => {
+  let res = await window.pywebview.api.approve_night_changes(state.targetYm, false);
+  if (res && res.needs_confirm) {
+    const ok = await showConfirm('確認', res.warnings || [res.message], 'このまま夜の変更を確定しますか？');
+    if (!ok) return;
+    res = await window.pywebview.api.approve_night_changes(state.targetYm, true);
+  }
+  if (!res || !res.ok) {
+    await showAlert('確定エラー', (res && res.message) || '確定できませんでした。');
+    return;
+  }
+  await loadMonthlyResumeSummary();
+  switchTab('step7');
+});
+
+// Step 7 events
+bindClick('step7-start-btn', async () => {
+  const res = await window.pywebview.api.start_night_submission(state.targetYm, null);
+  if (!res || !res.ok) {
+    await showAlert('開始できません', (res && res.message) || '状態を確認してください。');
+    return;
+  }
+  if (res.state) renderStep7(res.state);
+  await loadMonthlyResumeSummary();
+});
+bindClick('step7-stop-btn', async () => {
+  const res = await window.pywebview.api.mark_night_ops_stopped(state.targetYm);
+  if (res && res.state) renderStep7(res.state);
+});
+bindClick('step7-run-apply-btn', async () => {
+  const tool = state.tools.find((t) => t.filename === 'tools/抽選申し込み.py');
+  if (tool) await handleToolClick(tool, true, { alloc_phase: 'night', workflow_strict: true });
+});
+bindClick('step7-reconcile-btn', async () => {
+  const res = await window.pywebview.api.reconcile_night_changes(state.targetYm);
+  if (res && res.state) renderStep7(res.state);
+  await loadMonthlyResumeSummary();
+});
+bindClick('step7-goto-step8-btn', () => switchTab('step8'));
+
+// Step 8-11 events
+bindClick('step8-run-elect-btn', async () => {
+  const tool = state.tools.find((t) => t.filename === 'tools/抽選当落.py');
+  if (tool) await handleToolClick(tool, true);
+});
+bindClick('step8-reconcile-btn', async () => {
+  const res = await window.pywebview.api.reconcile_lottery_outcomes(state.targetYm);
+  if (res && res.state) renderStep8(res.state);
+  await loadMonthlyResumeSummary();
+});
+bindClick('step8-next-btn', () => switchTab('step9'));
+
+bindClick('step9-skip-all-btn', async () => {
+  const ok = await showConfirm('すべて見送る', ['当月の当選枠をすべて見送りますか？']);
+  if (!ok) return;
+  const res = await window.pywebview.api.skip_all_wins(state.targetYm);
+  if (res && res.state) renderStep9(res.state);
+  await loadMonthlyResumeSummary();
+});
+bindClick('step9-goto-step10-btn', () => switchTab('step10'));
+
+bindClick('step10-run-capture-btn', async () => {
+  const tool = state.tools.find((t) => t.filename === 'tools/当選確定.py');
+  if (tool) await handleToolClick(tool, true, { confirm_win_mode: 'capture', workflow_strict: true });
+});
+bindClick('step10-goto-step11-btn', () => switchTab('step11'));
+
+bindClick('step11-run-reserve-btn', async () => {
+  const tool = state.tools.find((t) => t.filename === 'tools/予約確認.py');
+  if (tool) await handleToolClick(tool, true);
+});
+bindClick('step11-reconcile-btn', async () => {
+  const res = await window.pywebview.api.reconcile_reservations(state.targetYm);
+  if (res && res.state) renderStep11(res.state);
+  await loadMonthlyResumeSummary();
+});
+bindClick('step11-close-month-btn', async () => {
+  const note = qs('step11-closure-note') ? qs('step11-closure-note').value : '';
+  let res = await window.pywebview.api.close_monthly_workflow(state.targetYm, note, false);
+  if (res && res.needs_confirm) {
+    const ok = await showConfirm('未解消項目の確認', [res.message], '事情メモ付きで今月を締めますか？');
+    if (!ok) return;
+    res = await window.pywebview.api.close_monthly_workflow(state.targetYm, note, true);
+  }
+  if (!res || !res.ok) {
+    await showAlert('月次締めできません', (res && res.message) || '内容を確認してください。');
+    return;
+  }
+  if (res.state) renderStep11(res.state);
+  await loadMonthlyResumeSummary();
+});
 
 // Tab 4 (Run Center) events
 if (workersInput) {
