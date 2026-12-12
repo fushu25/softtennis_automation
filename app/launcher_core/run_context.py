@@ -89,6 +89,8 @@ def resolve_run_context(
     confirm_win_mode="capture",
     target_user_ids=None,
     limit_scope="",
+    workflow_strict=False,
+    alloc_version="",
 ):
     if running:
         return {
@@ -201,6 +203,8 @@ def resolve_run_context(
         "mode_label": mode_label,
         "target_user_ids": [str(u).strip() for u in (target_user_ids or []) if str(u).strip()],
         "limit_scope": str(limit_scope or "").strip(),
+        "workflow_strict": bool(workflow_strict),
+        "alloc_version": str(alloc_version or "").strip(),
     }
 
 
@@ -210,6 +214,14 @@ def apply_run_context_env(filename, context):
     os.environ["LOTTERY_DB_PATH"] = str(context.get("db_path", DEFAULT_DB_PATH))
     os.environ["LOTTERY_TARGET_YM"] = str(context.get("target_ym", default_target_ym()))
     os.environ["LOTTERY_ALLOC_PHASE"] = str(context.get("alloc_phase", "all"))
+    if context.get("workflow_strict"):
+        os.environ["LOTTERY_WORKFLOW_STRICT"] = "1"
+    else:
+        os.environ.pop("LOTTERY_WORKFLOW_STRICT", None)
+    if context.get("alloc_version"):
+        os.environ["LOTTERY_ALLOC_VERSION"] = str(context["alloc_version"])
+    else:
+        os.environ.pop("LOTTERY_ALLOC_VERSION", None)
     if filename == "tools/アカウント期限確認.py":
         t_ids = context.get("target_user_ids") or []
         if t_ids:

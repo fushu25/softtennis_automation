@@ -224,6 +224,74 @@ class LocalDBStorageClient:
             return [[acc["user_id"]] for acc in accounts]
         if self.tool_key == "apply":
             plan = self.db.get_or_create_plan(self.target_ym)
+            strict_mode = os.getenv("LOTTERY_WORKFLOW_STRICT", "").strip() == "1" or bool(
+                os.getenv("LOTTERY_ALLOC_VERSION", "").strip()
+            )
+            if strict_mode:
+                from core.court_execution import STEP4_SENDABLE_STATUSES, _safe_json_loads
+                from core.planner import date_to_grid_position
+
+                ver_raw = os.getenv("LOTTERY_ALLOC_VERSION", "").strip()
+                ver_num = int(ver_raw) if ver_raw.isdigit() else None
+                ver_rec = self.db.get_latest_allocation_version(plan["id"], ver_num)
+                if not ver_rec:
+                    return []
+                parks = self.db.get_parks_by_code()
+                try:
+                    y_int, m_int = (int(x) for x in str(self.target_ym).split("-", 1))
+                except Exception:
+                    y_int, m_int = None, None
+                reserved_night = set(
+                    ver_rec.get("reserved_night_user_ids")
+                    or _safe_json_loads(ver_rec.get("reserved_night_user_ids_json"), [])
+                )
+                ops = self.db.list_workflow_ops(plan["id"], include_superseded=False)
+                sendable_phases = {"evening", "night"} if self.alloc_phase == "all" else {self.alloc_phase}
+                sendable_ops = [
+                    op
+                    for op in ops
+                    if op.get("phase") in sendable_phases
+                    and op.get("status") in STEP4_SENDABLE_STATUSES
+                    and not (op.get("phase") == "evening" and op.get("user_id") in reserved_night)
+                ]
+                grouped = {}
+                order = []
+                for op in sendable_ops:
+                    uid = str(op["user_id"]).strip()
+                    if uid not in grouped:
+                        grouped[uid] = {}
+                        order.append(uid)
+                    pref = int(op.get("pref_index", 1) or 1)
+                    if pref not in (1, 2):
+                        pref = 2 if 1 in grouped[uid] else 1
+                    pk = str(op.get("park_code", "")).strip()
+                    park = parks.get(pk, {})
+                    if y_int and m_int and op.get("play_date"):
+                        wo, ci = date_to_grid_position(y_int, m_int, op["play_date"])
+                    else:
+                        wo, ci = 0, 0
+                    grouped[uid][pref] = {
+                        "week_offset": wo,
+                        "col_index": ci,
+                        "slot_row": int(op.get("slot_row", 5) or 5),
+                        "bname": str(park.get("bname") or ""),
+                        "iname": str(park.get("iname") or ""),
+                    }
+                rows = []
+                for uid in order:
+                    row = [uid] + [""] * 10
+                    for pref_index, alloc in grouped[uid].items():
+                        if pref_index not in (1, 2):
+                            continue
+                        offset = 0 if pref_index == 1 else 5
+                        row[1 + offset] = str(alloc["week_offset"])
+                        row[2 + offset] = str(alloc["col_index"])
+                        row[3 + offset] = str(alloc["slot_row"])
+                        row[4 + offset] = str(alloc["bname"])
+                        row[5 + offset] = str(alloc["iname"])
+                    rows.append(row)
+                return rows
+
             allocs = self.db.list_allocations(plan["id"], phase=self.alloc_phase)
             grouped = {}
             order = []
@@ -250,6 +318,18 @@ class LocalDBStorageClient:
             return rows
 
         if self.tool_key == "confirm_win":
+            if os.getenv("LOTTERY_WORKFLOW_STRICT", "").strip() == "1":
+                plan = self.db.get_or_create_plan(self.target_ym)
+                outcomes = self.db.list_lottery_outcomes(plan["id"])
+                win_users = []
+                seen = set()
+                for o in outcomes:
+                    uid = str(o.get("user_id", "")).strip()
+                    if o.get("result_status") == "won" and int(o.get("selected", 0) or 0) == 1 and uid and uid not in seen:
+                        seen.add(uid)
+                        win_users.append([uid])
+                if win_users:
+                    return win_users
             elect_rows = self.db.list_tool_results("elect", self.target_ym)
             if elect_rows:
                 win_users = []
@@ -287,6 +367,14 @@ class LocalDBStorageClient:
         ]
         self.db.append_tool_results(self.tool_key, self.target_ym, items)
         self._sync_account_limit_from_rows(rows)
+        self._sync_workflow_observations()
+
+    def _sync_workflow_observations(self):
+        if self.tool_key not in {"applied_list", "elect", "reserve"}:
+            return
+        from core.court_execution import sync_tool_results_to_observations
+
+        sync_tool_results_to_observations(self.db, self.target_ym, self.tool_key)
 
     def replace_output_rows(self, rows, header=None):
         if header and not self.output_header:
@@ -297,6 +385,7 @@ class LocalDBStorageClient:
         ]
         self.db.replace_tool_results(self.tool_key, self.target_ym, items)
         self._sync_account_limit_from_rows(rows)
+        self._sync_workflow_observations()
 
     def ensure_progress_header(self, header=None):
         return None

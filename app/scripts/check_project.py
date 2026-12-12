@@ -149,6 +149,11 @@ def check_court_allocation_behavior():
     print(result.stdout.strip())
 
 
+def check_monthly_workflow_behavior():
+    result = run([sys.executable, "-B", "app/scripts/check_monthly_workflow.py"])
+    print(result.stdout.strip())
+
+
 def check_generated_files():
     findings = []
     for directory, subdirs, files in os.walk(ROOT_DIR):
@@ -260,6 +265,7 @@ def main():
         ("account management behavior", check_account_management_behavior),
         ("court planning behavior", check_court_planning_behavior),
         ("court allocation behavior", check_court_allocation_behavior),
+        ("monthly workflow behavior", check_monthly_workflow_behavior),
         ("lifecycle behavior", check_lifecycle_behavior),
         ("run-tool missing file", check_run_tool_missing_file),
         ("generated files", check_generated_files),

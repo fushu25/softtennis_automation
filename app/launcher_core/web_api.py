@@ -45,6 +45,44 @@ from core.court_planning import (
     set_slot_planned_votes,
     update_plan_event,
 )
+from core.court_execution import (
+    adopt_observed_application,
+    get_step4_state as build_step4_state,
+    get_step5_state as build_step5_state,
+    mark_evening_ops_stopped,
+    reconcile_evening_applications,
+    record_evening_op_outcome,
+    record_unapplied_skip,
+    save_site_observations,
+    start_evening_submission,
+)
+from core.court_readjustment import (
+    approve_night_changes,
+    create_or_toggle_night_proposal,
+    delete_night_proposal,
+    get_step6_state as build_step6_state,
+    get_step7_state as build_step7_state,
+    keep_evening_without_changes,
+    mark_night_manual_done,
+    mark_night_ops_stopped,
+    reconcile_night_changes,
+    record_night_op_outcome,
+    start_night_submission,
+)
+from core.court_results import (
+    close_monthly_workflow,
+    get_monthly_resume_summary,
+    get_step8_state as build_step8_state,
+    get_step9_state as build_step9_state,
+    get_step10_state as build_step10_state,
+    get_step11_state as build_step11_state,
+    reconcile_lottery_outcomes,
+    reconcile_reservations,
+    record_win_confirmation,
+    skip_all_wins,
+    toggle_win_selection,
+    update_win_confirm_form,
+)
 from core.import_export import (
     export_rows_to_csv,
     import_accounts_from_csv,
@@ -227,6 +265,8 @@ class WebLauncherAPI:
             confirm_win_mode=confirm_win_mode,
             target_user_ids=target_user_ids,
             limit_scope=limit_scope,
+            workflow_strict=bool(opts.get("workflow_strict", False)),
+            alloc_version=str(opts.get("alloc_version") or "").strip(),
         )
 
     def get_tools(self):
@@ -1328,5 +1368,305 @@ class WebLauncherAPI:
         ym = str(target_ym or self.target_ym or default_target_ym()).strip()
         try:
             return commit_step2_handoff(self._db(), ym)
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    # === Monthly Resume & Steps 4-11 ===
+    def get_monthly_resume_summary(self, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        self.target_ym = ym
+        try:
+            return {"ok": True, **get_monthly_resume_summary(self._db(), ym)}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def get_step4_state(self, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        self.target_ym = ym
+        try:
+            return {"ok": True, **build_step4_state(self._db(), ym)}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def start_evening_submission(self, target_ym=None, payload=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        data = payload if isinstance(payload, dict) else {}
+        try:
+            return start_evening_submission(
+                self._db(),
+                ym,
+                op_uids=data.get("op_uids"),
+                resume_only=bool(data.get("resume_only", False)),
+            )
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def record_evening_op_outcome(self, target_ym=None, payload=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        data = payload if isinstance(payload, dict) else {}
+        try:
+            return record_evening_op_outcome(
+                self._db(),
+                ym,
+                data.get("op_uid", ""),
+                outcome=data.get("outcome", ""),
+                execution_id=data.get("execution_id", ""),
+                application_no=data.get("application_no", ""),
+                error=data.get("error", ""),
+                observed_summary=data.get("observed_summary"),
+            )
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def mark_evening_ops_stopped(self, target_ym=None, reason="ユーザー操作により停止", unresolved_as="stopped"):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            return mark_evening_ops_stopped(self._db(), ym, reason=reason, unresolved_as=unresolved_as)
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def save_site_observations(self, target_ym=None, obs_type="", user_observations=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            return save_site_observations(self._db(), ym, obs_type, user_observations or {})
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def reconcile_evening_applications(self, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            return reconcile_evening_applications(self._db(), ym)
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def get_step5_state(self, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        self.target_ym = ym
+        try:
+            return {"ok": True, **build_step5_state(self._db(), ym)}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def adopt_observed_application(self, target_ym=None, payload=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        data = payload if isinstance(payload, dict) else {}
+        try:
+            return adopt_observed_application(
+                self._db(),
+                ym,
+                data.get("user_id", ""),
+                data.get("play_date", ""),
+                data.get("slot_row", 5),
+                data.get("park_code", ""),
+                adopt=bool(data.get("adopt", True)),
+                application_no=data.get("application_no", ""),
+                note=data.get("note", ""),
+            )
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def record_unapplied_skip(self, target_ym=None, op_uid="", reason="今回は見送る"):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            return record_unapplied_skip(self._db(), ym, op_uid, reason=reason)
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def get_step6_state(self, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        self.target_ym = ym
+        try:
+            return {"ok": True, **build_step6_state(self._db(), ym)}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def create_or_toggle_night_proposal(self, target_ym=None, payload=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        data = payload if isinstance(payload, dict) else {}
+        try:
+            return create_or_toggle_night_proposal(
+                self._db(),
+                ym,
+                action_type=data.get("action_type", "add"),
+                user_id=data.get("user_id", ""),
+                play_date=data.get("play_date", ""),
+                slot_row=data.get("slot_row", 0),
+                park_code=data.get("park_code", ""),
+                target_op_uid=data.get("target_op_uid", ""),
+                note=data.get("note", ""),
+            )
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def delete_night_proposal(self, target_ym=None, proposal_id=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            return delete_night_proposal(self._db(), ym, int(proposal_id))
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def keep_evening_without_changes(self, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            return keep_evening_without_changes(self._db(), ym)
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def approve_night_changes(self, target_ym=None, acknowledge_low_votes=False):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            return approve_night_changes(self._db(), ym, acknowledge_low_votes=bool(acknowledge_low_votes))
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def get_step7_state(self, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        self.target_ym = ym
+        try:
+            return {"ok": True, **build_step7_state(self._db(), ym)}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def start_night_submission(self, target_ym=None, op_uids=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            return start_night_submission(self._db(), ym, op_uids=op_uids)
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def record_night_op_outcome(self, target_ym=None, payload=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        data = payload if isinstance(payload, dict) else {}
+        try:
+            return record_night_op_outcome(
+                self._db(),
+                ym,
+                data.get("op_uid", ""),
+                outcome=data.get("outcome", ""),
+                execution_id=data.get("execution_id", ""),
+                application_no=data.get("application_no", ""),
+                error=data.get("error", ""),
+            )
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def mark_night_manual_done(self, target_ym=None, op_uid="", note="サイト上で手動取消・確認済み"):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            return mark_night_manual_done(self._db(), ym, op_uid, note=note)
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def mark_night_ops_stopped(self, target_ym=None, reason="ユーザー操作により停止", unresolved_as="stopped"):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            return mark_night_ops_stopped(self._db(), ym, reason=reason, unresolved_as=unresolved_as)
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def reconcile_night_changes(self, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            return reconcile_night_changes(self._db(), ym)
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def reconcile_lottery_outcomes(self, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            return reconcile_lottery_outcomes(self._db(), ym)
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def get_step8_state(self, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        self.target_ym = ym
+        try:
+            return {"ok": True, **build_step8_state(self._db(), ym)}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def get_step9_state(self, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        self.target_ym = ym
+        try:
+            return {"ok": True, **build_step9_state(self._db(), ym)}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def toggle_win_selection(self, target_ym=None, outcome_uid="", decision="confirm", note=""):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            return toggle_win_selection(self._db(), ym, outcome_uid, decision, note=note)
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def skip_all_wins(self, target_ym=None, reason="当月は確保を見送る"):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            return skip_all_wins(self._db(), ym, reason=reason)
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def get_step10_state(self, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        self.target_ym = ym
+        try:
+            return {"ok": True, **build_step10_state(self._db(), ym)}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def update_win_confirm_form(self, target_ym=None, outcome_uid="", payload=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        data = payload if isinstance(payload, dict) else {}
+        try:
+            return update_win_confirm_form(
+                self._db(),
+                ym,
+                outcome_uid,
+                purpose=data.get("purpose", ""),
+                people_count=data.get("people_count"),
+                reservation_no=data.get("reservation_no", ""),
+                note=data.get("note", ""),
+            )
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def record_win_confirmation(self, target_ym=None, outcome_uid="", payload=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        data = payload if isinstance(payload, dict) else {}
+        try:
+            return record_win_confirmation(
+                self._db(),
+                ym,
+                outcome_uid,
+                status=data.get("status", "confirmed"),
+                purpose=data.get("purpose", ""),
+                people_count=data.get("people_count"),
+                reservation_no=data.get("reservation_no", ""),
+                note=data.get("note", ""),
+            )
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def reconcile_reservations(self, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            return reconcile_reservations(self._db(), ym)
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def get_step11_state(self, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        self.target_ym = ym
+        try:
+            return {"ok": True, **build_step11_state(self._db(), ym)}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def close_monthly_workflow(self, target_ym=None, closure_note="", force_with_note=False):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            return close_monthly_workflow(self._db(), ym, closure_note=closure_note, force_with_note=bool(force_with_note))
         except Exception as exc:
             return {"ok": False, "message": str(exc)}
