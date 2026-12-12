@@ -25,6 +25,14 @@ from core.account_management import (
     set_monthly_account_flags,
     sync_fixed_roster as sync_fixed_roster_sheet,
 )
+from core.court_allocation import (
+    apply_step3_recalculation,
+    commit_step3_handoff,
+    get_step3_state as build_step3_state,
+    get_ticket_edit_options,
+    mutate_step3_allocation,
+    preview_step3_recalculation,
+)
 from core.court_planning import (
     add_plan_event,
     build_allocation_demand_days,
@@ -525,6 +533,9 @@ class WebLauncherAPI:
             effective.append(item)
         return effective
 
+    def list_allocations(self, target_ym=None):
+        return self.get_allocations(target_ym=target_ym)
+
     def get_allocations(self, target_ym=None):
         ym = str(target_ym or self.target_ym or default_target_ym()).strip()
         db = self._db()
@@ -613,17 +624,58 @@ class WebLauncherAPI:
         except ValueError as exc:
             return {"ok": False, "message": str(exc)}
 
-        db.update_allocation(
-            alloc_id,
-            play_date=play_date,
-            slot_row=slot_row,
-            park_code=park_code,
-            bname=park["bname"],
-            iname=park["iname"],
-            week_offset=week_offset,
-            col_index=col_index,
-        )
+        update_fields = {
+            "play_date": play_date,
+            "slot_row": slot_row,
+            "park_code": park_code,
+            "bname": park["bname"],
+            "iname": park["iname"],
+            "week_offset": week_offset,
+            "col_index": col_index,
+        }
+        if "locked" in data:
+            update_fields["locked"] = int(bool(data.get("locked")))
+        db.update_allocation(alloc_id, **update_fields)
         return {"ok": True}
+
+    def get_step3_state(self, target_ym=None, auto_init=True):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        self.target_ym = ym
+        return {"ok": True, **build_step3_state(self._db(), ym, auto_init=bool(auto_init))}
+
+    def get_step3_ticket_options(self, target_ym=None, payload=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        data = payload if isinstance(payload, dict) else {}
+        return get_ticket_edit_options(
+            self._db(),
+            ym,
+            user_id=data.get("user_id"),
+            pref_index=data.get("pref_index"),
+            play_date=data.get("play_date"),
+            slot_row=data.get("slot_row"),
+            park_code=data.get("park_code"),
+        )
+
+    def mutate_step3_allocation(self, target_ym=None, payload=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            return mutate_step3_allocation(self._db(), ym, payload)
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def preview_step3_recalculation(self, target_ym=None, unlock_keys=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        parsed_unlock = {tuple(x) for x in (unlock_keys or []) if isinstance(x, (list, tuple)) and len(x) == 2}
+        return preview_step3_recalculation(self._db(), ym, unlock_keys=parsed_unlock)
+
+    def apply_step3_recalculation(self, target_ym=None, unlock_keys=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        parsed_unlock = {(str(x[0]), int(x[1])) for x in (unlock_keys or []) if isinstance(x, (list, tuple)) and len(x) == 2}
+        return apply_step3_recalculation(self._db(), ym, unlock_keys=parsed_unlock)
+
+    def commit_step3_handoff(self, target_ym=None):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        return commit_step3_handoff(self._db(), ym)
 
     def toggle_allocation_lock(self, alloc_id, locked):
         self._db().update_allocation(alloc_id, locked=int(bool(locked)))
