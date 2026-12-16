@@ -32,6 +32,7 @@ const state = {
   step8Data: null,
   step9Data: null,
   step10Data: null,
+  step10Drafts: {},
   step11Data: null,
   resultsKey: 'apply',
   resultsData: null,
@@ -312,9 +313,14 @@ function clearLog() {
 async function onToolFinished(payload) {
   const filename = payload && payload.filename ? payload.filename : '';
   const returnCode = payload && typeof payload.returnCode === 'number' ? payload.returnCode : 0;
+  const runYm = (payload && payload.targetYm) || state.targetYm;
+  const isCurrentYm = runYm === state.targetYm;
+  const allocPhase = payload && payload.allocPhase ? payload.allocPhase : '';
   if (filename === 'tools/申込数取得.py') {
-    await loadPlanDetail();
-    if (state.activeTab === 'step6') await loadStep6();
+    if (isCurrentYm) {
+      await loadPlanDetail();
+      if (state.activeTab === 'step6') await loadStep6();
+    }
   } else if (filename === 'tools/アカウント期限確認.py') {
     if (returnCode === 0) {
       try {
@@ -322,34 +328,52 @@ async function onToolFinished(payload) {
       } catch (_) {}
     }
     await loadAccountWorkspaceSummary();
-    await loadStep1();
+    if (isCurrentYm) await loadStep1();
     if (state.activeWorkspace === 'accounts') {
       if (state.activeAccTab === 'roster') await loadRosterAccounts();
       else if (state.activeAccTab === 'renewals') await loadRenewals();
       else if (state.activeAccTab === 'writeback') await loadWritebackStatus();
     }
-    await loadPlanDetail();
+    if (isCurrentYm) await loadPlanDetail();
   } else if (filename === 'tools/抽選申し込み.py') {
-    if (state.activeTab === 'step4') await loadStep4();
-    if (state.activeTab === 'step7') await loadStep7();
+    if (isCurrentYm) {
+      if (state.activeTab === 'step4') await loadStep4();
+      if (state.activeTab === 'step7') await loadStep7();
+    }
   } else if (filename === 'tools/申し込み内容確認.py') {
-    try {
-      await window.pywebview.api.reconcile_evening_applications(state.targetYm);
-    } catch (_) {}
-    if (state.activeTab === 'step5') await loadStep5();
-    if (state.activeTab === 'step7') await loadStep7();
+    const isNightReconcile =
+      allocPhase === 'night' ||
+      state.activeTab === 'step7' ||
+      Boolean(state.step6Data && state.step6Data.step6_mode === 'night_changes');
+    if (returnCode === 0) {
+      try {
+        if (isNightReconcile) {
+          await window.pywebview.api.reconcile_night_changes(runYm);
+        } else {
+          await window.pywebview.api.reconcile_evening_applications(runYm);
+        }
+      } catch (_) {}
+    }
+    if (isCurrentYm) {
+      if (state.activeTab === 'step5') await loadStep5();
+      if (state.activeTab === 'step7') await loadStep7();
+    }
   } else if (filename === 'tools/抽選当落.py') {
-    try {
-      await window.pywebview.api.reconcile_lottery_outcomes(state.targetYm);
-    } catch (_) {}
-    if (state.activeTab === 'step8') await loadStep8();
+    if (returnCode === 0) {
+      try {
+        await window.pywebview.api.reconcile_lottery_outcomes(runYm);
+      } catch (_) {}
+    }
+    if (isCurrentYm && state.activeTab === 'step8') await loadStep8();
   } else if (filename === 'tools/予約確認.py') {
-    try {
-      await window.pywebview.api.reconcile_reservations(state.targetYm);
-    } catch (_) {}
-    if (state.activeTab === 'step11') await loadStep11();
+    if (returnCode === 0) {
+      try {
+        await window.pywebview.api.reconcile_reservations(runYm);
+      } catch (_) {}
+    }
+    if (isCurrentYm && state.activeTab === 'step11') await loadStep11();
   } else if (filename) {
-    await loadResults();
+    if (isCurrentYm) await loadResults();
   }
   await loadMonthlyResumeSummary();
 }
@@ -1874,17 +1898,19 @@ function renderStep3Preview() {
     return;
   }
   card.classList.remove('hidden');
+  const diffs = pv.diffs || pv.changes || [];
+  const assignedTotal = pv.new_assigned_total ?? pv.assigned_total ?? 0;
+  const shortageTotal = pv.shortage_total ?? Math.max(0, (pv.demand_total || 0) - assignedTotal);
   if (sumEl) {
-    sumEl.textContent = `変更 ${pv.changes ? pv.changes.length : 0} 件 ／ 割当見込み ${pv.assigned_total || 0} 票（不足 ${pv.shortage_total || 0} 票）`;
+    sumEl.textContent = `変更 ${diffs.length} 件 ／ 割当見込み ${assignedTotal} 票（不足 ${shortageTotal} 票）`;
   }
-  const changes = pv.changes || [];
-  if (!changes.length) {
+  if (!diffs.length) {
     tbody.innerHTML = '<tr><td colspan="4" class="muted-text" style="text-align:center;padding:14px;">現在の割り振りからの差分はありません。</td></tr>';
   } else {
-    tbody.innerHTML = changes
+    tbody.innerHTML = diffs
       .map(
         (c) => `<tr>
-          <td><span class="ds-badge ds-badge-neutral">${escapeHtml(c.kind || '変更')}</span></td>
+          <td><span class="ds-badge ds-badge-neutral">${escapeHtml(c.kind || (c.pref_index ? `第${c.pref_index}希望` : '変更'))}</span></td>
           <td>${escapeHtml(c.display_name || c.user_id || '')}</td>
           <td class="cell-subline">${escapeHtml(c.before_label || 'なし')}</td>
           <td class="cell-subline"><strong>${escapeHtml(c.after_label || 'なし')}</strong></td>
@@ -1909,21 +1935,26 @@ async function openStep3EditPanel(ticket) {
   qs('step3-edit-title').textContent = `${ticket.display_name || ticket.owner_name || ticket.user_id}（第${ticket.pref_index}希望）`;
   const moveSlotSel = qs('step3-move-slot-select');
   if (moveSlotSel) {
-    const slots = optsRes.move_slots || [];
+    const slots = optsRes.empty_slot_targets || optsRes.move_slots || [];
     moveSlotSel.innerHTML = slots.length
       ? slots
           .map(
             (s) =>
-              `<option value="${escapeHtml(s.play_date)}|${s.slot_row}|${escapeHtml(s.park_code)}">${escapeHtml(s.label)}（残り枠差 ${s.diff}）</option>`
+              `<option value="${escapeHtml(s.play_date)}|${s.slot_row}|${escapeHtml(s.park_code)}">${escapeHtml(s.label)}${s.has_shortage ? ' [不足枠]' : ''}</option>`
           )
           .join('')
       : '<option value="">移動できる別枠がありません</option>';
   }
   const movePersonSel = qs('step3-move-person-select');
   if (movePersonSel) {
-    const ppl = optsRes.candidate_people || [];
+    const ppl = optsRes.other_people_targets || optsRes.candidate_people || [];
     movePersonSel.innerHTML = ppl.length
-      ? ppl.map((p) => `<option value="${escapeHtml(p.user_id)}">${escapeHtml(p.label)}</option>`).join('')
+      ? ppl
+          .map(
+            (p) =>
+              `<option value="${escapeHtml(p.user_id)}">${escapeHtml(p.display_name || p.user_id)}（現在${p.current_tickets || 0}票・第${p.next_pref || 1}希望へ）</option>`
+          )
+          .join('')
       : '<option value="">交代できる待機者がいません</option>';
   }
   const swapSel = qs('step3-swap-select');
@@ -2363,8 +2394,14 @@ function renderStep6(data) {
   if (sSel) {
     const evs = data.confirmed_evening || [];
     sSel.innerHTML = '<option value="">（追加のみ／元枠なし）</option>' +
-      evs.map((e) => `<option value="${escapeHtml(e.op_uid)}">${escapeHtml(e.owner_name || e.user_id)}: ${escapeHtml(formatShortDate(e.play_date))} ${escapeHtml(e.slot_label)} ${escapeHtml(e.park_name)}</option>`).join('');
+      evs
+        .map(
+          (e) =>
+            `<option value="${escapeHtml(e.op_uid)}" data-user-id="${escapeHtml(e.user_id)}">${escapeHtml(e.owner_name || e.user_id)}: ${escapeHtml(formatShortDate(e.play_date))} ${escapeHtml(e.slot_label)} ${escapeHtml(e.park_name)}</option>`
+        )
+        .join('');
   }
+  syncStep6ProposalFormState();
   const dSel = qs('step6-prop-date');
   if (dSel) {
     const dates = Array.from(new Set((data.slot_matrix || []).map((r) => r.play_date).filter(Boolean))).sort();
@@ -2645,6 +2682,18 @@ function renderStep10(data) {
 
   const tbody = qs('step10-items-tbody');
   if (!tbody) return;
+  tbody.querySelectorAll('tr[data-outcome-uid]').forEach((tr) => {
+    const uid = tr.dataset.outcomeUid;
+    if (!uid) return;
+    const pEl = tr.querySelector('.s10-purpose');
+    const cEl = tr.querySelector('.s10-people');
+    const rEl = tr.querySelector('.s10-resno');
+    state.step10Drafts[uid] = {
+      purpose: pEl ? pEl.value : '',
+      people_count: cEl ? cEl.value : '',
+      reservation_no: rEl ? rEl.value : '',
+    };
+  });
   const items = data.items || [];
   if (!items.length) {
     tbody.innerHTML = '<tr><td colspan="6" class="muted-text" style="text-align:center;padding:20px;">⑨で確保に選んだ当選枠がありません。</td></tr>';
@@ -2653,14 +2702,18 @@ function renderStep10(data) {
   tbody.innerHTML = items
     .map((it) => {
       const f = it.confirm_form || {};
+      const draft = state.step10Drafts[it.outcome_uid] || null;
+      const valPurpose = draft ? draft.purpose : (f.purpose || '');
+      const valPeople = draft ? draft.people_count : (f.people_count || '');
+      const valResNo = draft ? draft.reservation_no : (it.reservation_no || f.reservation_no || '');
       const badgeCls = it.confirm_status === 'confirmed' ? 'ds-badge-ok' : it.confirm_status === 'captured' ? 'ds-badge-info' : 'ds-badge-neutral';
       const badgeTxt = it.confirm_status === 'confirmed' ? '確定記録済' : it.confirm_status === 'captured' ? '採取済' : '未記録';
       return `<tr data-outcome-uid="${escapeHtml(it.outcome_uid)}">
         <td>${escapeHtml(it.owner_name || it.user_id)}${it.multi_win_same_user ? '<span class="multi-win-note">同人複数当選</span>' : ''}<div class="cell-subline cell-mono">${escapeHtml(it.user_id)}</div></td>
         <td>${escapeHtml(formatShortDate(it.play_date))} ${escapeHtml(it.slot_label)}<div class="cell-subline">${escapeHtml(it.park_name)}</div></td>
-        <td><input type="text" class="input input-full s10-purpose" value="${escapeHtml(f.purpose || '')}" placeholder="サイト上の利用目的" /></td>
-        <td><input type="number" min="1" class="input input-full s10-people" value="${escapeHtml(f.people_count || '')}" placeholder="人数" /></td>
-        <td><input type="text" class="input input-full s10-resno" value="${escapeHtml(it.reservation_no || f.reservation_no || '')}" placeholder="任意" /></td>
+        <td><input type="text" class="input input-full s10-purpose" value="${escapeHtml(valPurpose)}" placeholder="サイト上の利用目的" /></td>
+        <td><input type="number" min="1" class="input input-full s10-people" value="${escapeHtml(valPeople)}" placeholder="人数" /></td>
+        <td><input type="text" class="input input-full s10-resno" value="${escapeHtml(valResNo)}" placeholder="任意" /></td>
         <td>
           <div class="toolbar-actions">
             <span class="ds-badge ${badgeCls}">${escapeHtml(badgeTxt)}</span>
@@ -2670,6 +2723,18 @@ function renderStep10(data) {
       </tr>`;
     })
     .join('');
+
+  tbody.querySelectorAll('tr[data-outcome-uid]').forEach((tr) => {
+    const uid = tr.dataset.outcomeUid;
+    const syncDraft = () => {
+      state.step10Drafts[uid] = {
+        purpose: tr.querySelector('.s10-purpose').value,
+        people_count: tr.querySelector('.s10-people').value,
+        reservation_no: tr.querySelector('.s10-resno').value,
+      };
+    };
+    tr.querySelectorAll('input').forEach((inp) => inp.addEventListener('input', syncDraft));
+  });
 
   tbody.querySelectorAll('.s10-confirm-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -2688,6 +2753,7 @@ function renderStep10(data) {
         await showAlert('入力確認', (res && res.message) || '利用目的と予定人数を確認してください。');
         return;
       }
+      delete state.step10Drafts[uid];
       if (res.state) renderStep10(res.state);
       await loadMonthlyResumeSummary();
     });
@@ -2723,7 +2789,7 @@ function renderStep11(data) {
 
   const alertsEl = qs('step11-alerts-banner');
   if (alertsEl) {
-    const msgs = [];
+    const msgs = (data.upstream_blockers || []).map((b) => b.message).filter(Boolean);
     if (s.pending_reflection_count > 0) msgs.push(`反映待ち ${s.pending_reflection_count} 件（サイトに掲載されるまで確定済みにしません）`);
     if (s.duplicate_count > 0) msgs.push(`同日時の重複予約 ${s.duplicate_count} 件`);
     if (s.duplicate_rows_count > 0) msgs.push(`同一予約の重複行 ${s.duplicate_rows_count} 件を1面として集計済み`);
@@ -3580,11 +3646,18 @@ bindClick('step3-swap-btn', async () => {
 });
 bindClick('step3-toggle-lock-btn', async () => {
   if (!state.step3EditingTicket) return;
+  const nextLocked = !state.step3EditingTicket.is_locked;
   await runStep3Mutation({
     op: 'toggle_lock',
     user_id: state.step3EditingTicket.user_id,
     pref_index: state.step3EditingTicket.pref_index,
+    locked: nextLocked,
   });
+  if (state.step3EditingTicket) {
+    state.step3EditingTicket.is_locked = nextLocked;
+    const lockBtn = qs('step3-toggle-lock-btn');
+    if (lockBtn) lockBtn.textContent = nextLocked ? '固定を解除する' : 'この票を固定する';
+  }
 });
 bindClick('step3-delete-ticket-btn', async () => {
   if (!state.step3EditingTicket) return;
@@ -3637,7 +3710,7 @@ bindClick('step4-goto-step5-btn', () => switchTab('step5'));
 // Step 5 events
 bindClick('step5-run-tool-btn', async () => {
   const tool = state.tools.find((t) => t.filename === 'tools/申し込み内容確認.py');
-  if (tool) await handleToolClick(tool, true);
+  if (tool) await handleToolClick(tool, true, { fresh_fetch: true, workflow_strict: true });
 });
 bindClick('step5-reconcile-btn', async () => {
   const res = await window.pywebview.api.reconcile_evening_applications(state.targetYm);
@@ -3646,16 +3719,60 @@ bindClick('step5-reconcile-btn', async () => {
 });
 bindClick('step5-goto-step6-btn', () => switchTab('step6'));
 
+function syncStep6ProposalFormState() {
+  const kindEl = qs('step6-prop-kind');
+  const userEl = qs('step6-prop-user');
+  const srcEl = qs('step6-prop-source');
+  const dateEl = qs('step6-prop-date');
+  const slotEl = qs('step6-prop-slot');
+  const parkEl = qs('step6-prop-park');
+  if (!kindEl || !srcEl) return;
+  const kind = kindEl.value;
+  if (kind === 'add') {
+    srcEl.value = '';
+    srcEl.disabled = true;
+    if (dateEl) dateEl.disabled = false;
+    if (slotEl) slotEl.disabled = false;
+    if (parkEl) parkEl.disabled = false;
+  } else if (kind === 'cancel') {
+    srcEl.disabled = false;
+    if (dateEl) dateEl.disabled = true;
+    if (slotEl) slotEl.disabled = true;
+    if (parkEl) parkEl.disabled = true;
+  } else {
+    srcEl.disabled = false;
+    if (dateEl) dateEl.disabled = false;
+    if (slotEl) slotEl.disabled = false;
+    if (parkEl) parkEl.disabled = false;
+  }
+  if (kind !== 'add' && srcEl.value && userEl) {
+    const selOpt = srcEl.options[srcEl.selectedIndex];
+    const srcUid = selOpt && selOpt.dataset ? selOpt.dataset.userId : '';
+    if (srcUid) userEl.value = srcUid;
+  }
+}
+
+if (qs('step6-prop-kind')) {
+  qs('step6-prop-kind').addEventListener('change', syncStep6ProposalFormState);
+}
+if (qs('step6-prop-source')) {
+  qs('step6-prop-source').addEventListener('change', syncStep6ProposalFormState);
+}
+
 // Step 6 events
 bindClick('step6-fetch-counts-btn', async () => {
   const tool = state.tools.find((t) => t.requiresCountsMode);
   if (tool) await handleToolClick(tool, true);
 });
 bindClick('step6-prop-add-btn', async () => {
+  const kind = qs('step6-prop-kind').value;
+  const srcEl = qs('step6-prop-source');
+  const selOpt = srcEl && srcEl.value ? srcEl.options[srcEl.selectedIndex] : null;
+  const srcUid = selOpt && selOpt.dataset ? selOpt.dataset.userId : '';
   const res = await window.pywebview.api.create_or_toggle_night_proposal(state.targetYm, {
-    action_type: qs('step6-prop-kind').value,
-    user_id: qs('step6-prop-user').value,
-    target_op_uid: qs('step6-prop-source').value,
+    action_type: kind,
+    user_id: (kind !== 'add' && srcUid) ? srcUid : qs('step6-prop-user').value,
+    target_op_uid: kind === 'add' ? '' : srcEl.value,
     play_date: qs('step6-prop-date').value,
     slot_row: Number(qs('step6-prop-slot').value || 5),
     park_code: qs('step6-prop-park').value,
@@ -3668,10 +3785,13 @@ bindClick('step6-prop-add-btn', async () => {
 });
 bindClick('step6-keep-btn', async () => {
   const res = await window.pywebview.api.keep_evening_without_changes(state.targetYm);
-  if (res && res.ok) {
-    await loadMonthlyResumeSummary();
-    switchTab('step7');
+  if (!res || !res.ok) {
+    await showAlert('確定できません', (res && res.message) || 'Step ⑤の確認状態を見直してください。');
+    if (res && res.state) renderStep6(res.state);
+    return;
   }
+  await loadMonthlyResumeSummary();
+  switchTab('step7');
 });
 bindClick('step6-approve-btn', async () => {
   let res = await window.pywebview.api.approve_night_changes(state.targetYm, false);
@@ -3716,7 +3836,7 @@ bindClick('step7-goto-step8-btn', () => switchTab('step8'));
 // Step 8-11 events
 bindClick('step8-run-elect-btn', async () => {
   const tool = state.tools.find((t) => t.filename === 'tools/抽選当落.py');
-  if (tool) await handleToolClick(tool, true);
+  if (tool) await handleToolClick(tool, true, { fresh_fetch: true, workflow_strict: true });
 });
 bindClick('step8-reconcile-btn', async () => {
   const res = await window.pywebview.api.reconcile_lottery_outcomes(state.targetYm);
@@ -3726,9 +3846,14 @@ bindClick('step8-reconcile-btn', async () => {
 bindClick('step8-next-btn', () => switchTab('step9'));
 
 bindClick('step9-skip-all-btn', async () => {
-  const ok = await showConfirm('すべて見送る', ['当月の当選枠をすべて見送りますか？']);
+  const ok = await showConfirm('すべて見送る', ['当月の未確定な当選枠をすべて見送りますか？']);
   if (!ok) return;
   const res = await window.pywebview.api.skip_all_wins(state.targetYm);
+  if (!res || !res.ok) {
+    await showAlert('見送りできません', (res && res.message) || '確定済みの枠は保護されています。');
+  } else if (res.protected_count > 0 && res.message) {
+    await showAlert('一部を保護しました', res.message);
+  }
   if (res && res.state) renderStep9(res.state);
   await loadMonthlyResumeSummary();
 });
@@ -3736,13 +3861,13 @@ bindClick('step9-goto-step10-btn', () => switchTab('step10'));
 
 bindClick('step10-run-capture-btn', async () => {
   const tool = state.tools.find((t) => t.filename === 'tools/当選確定.py');
-  if (tool) await handleToolClick(tool, true, { confirm_win_mode: 'capture', workflow_strict: true });
+  if (tool) await handleToolClick(tool, true, { confirm_win_mode: 'capture', workflow_strict: true, fresh_fetch: true });
 });
 bindClick('step10-goto-step11-btn', () => switchTab('step11'));
 
 bindClick('step11-run-reserve-btn', async () => {
   const tool = state.tools.find((t) => t.filename === 'tools/予約確認.py');
-  if (tool) await handleToolClick(tool, true);
+  if (tool) await handleToolClick(tool, true, { fresh_fetch: true, workflow_strict: true });
 });
 bindClick('step11-reconcile-btn', async () => {
   const res = await window.pywebview.api.reconcile_reservations(state.targetYm);

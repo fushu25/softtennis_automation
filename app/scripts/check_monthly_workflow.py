@@ -145,19 +145,20 @@ class MonthlyWorkflowBoundaryTests(unittest.TestCase):
             db = LocalDatabase(Path(tmp) / "test.db")
             _seed_jan2027_4evening_1night(db, "2027-01")
 
-            r1 = start_evening_submission(db, "2027-01")
+            d_dec10 = datetime.date(2026, 12, 10)
+            r1 = start_evening_submission(db, "2027-01", today=d_dec10)
             self.assertTrue(r1["ok"])
             self.assertEqual(len(r1["queued_ops"]), 8)
 
             # 2度目の連続クリックはすべて sending 済みのため 0件でブロック
-            r2 = start_evening_submission(db, "2027-01")
+            r2 = start_evening_submission(db, "2027-01", today=d_dec10)
             self.assertFalse(r2["ok"])
             self.assertEqual(len(r2["queued_ops"]), 0)
 
             # 送信前状態に戻したあと、②を変更すると古い版での実行が拒否される
             mark_evening_ops_stopped(db, "2027-01")
             set_slot_planned_votes(db, "2027-01", "2027-01-13", "hikari", 5, votes_value=4)
-            r3 = start_evening_submission(db, "2027-01")
+            r3 = start_evening_submission(db, "2027-01", today=d_dec10)
             self.assertFalse(r3["ok"])
             self.assertEqual(len(r3["queued_ops"]), 0)
 
@@ -165,9 +166,10 @@ class MonthlyWorkflowBoundaryTests(unittest.TestCase):
         """境界3: 8票中6票完了、7票目応答前に停止(unknown)、8票目未送信。2回再起動後、7票目を⑤一致で④は残り1票。"""
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "test.db"
+            d_dec10 = datetime.date(2026, 12, 10)
             db1 = LocalDatabase(db_path)
             _seed_jan2027_4evening_1night(db1, "2027-01")
-            run_res = start_evening_submission(db1, "2027-01")
+            run_res = start_evening_submission(db1, "2027-01", today=d_dec10)
             ops = run_res["queued_ops"]
             self.assertEqual(len(ops), 8)
 
@@ -206,7 +208,7 @@ class MonthlyWorkflowBoundaryTests(unittest.TestCase):
             st4_r2 = get_step4_state(db3, "2027-01")
             self.assertEqual(st4_r2["summary"]["matched_count"], 7)
             self.assertEqual(st4_r2["summary"]["sendable_count"], 1)
-            res_resume = start_evening_submission(db3, "2027-01", resume_only=True)
+            res_resume = start_evening_submission(db3, "2027-01", resume_only=True, today=d_dec10)
             self.assertTrue(res_resume["ok"])
             self.assertEqual(len(res_resume["queued_ops"]), 1)
             self.assertEqual(res_resume["queued_ops"][0]["op_uid"], ops[7]["op_uid"])
@@ -222,7 +224,7 @@ class MonthlyWorkflowBoundaryTests(unittest.TestCase):
             u1_ops = [o for o in ops if o["user_id"] == "1001"]
             u2_ops = [o for o in ops if o["user_id"] == "1002"]
 
-            start_evening_submission(db, "2027-01")
+            start_evening_submission(db, "2027-01", today=datetime.date(2026, 12, 10))
             for o in ops:
                 record_evening_op_outcome(db, "2027-01", o["op_uid"], outcome="applied")
 
@@ -635,6 +637,209 @@ class MonthlyWorkflowBoundaryTests(unittest.TestCase):
             self.assertEqual(st11["summary"]["total_excess"], 1)
             close_ok = close_monthly_workflow(db, "2027-01")
             self.assertTrue(close_ok["ok"], close_ok)
+
+    def test_11_strict_apply_handoff_outcome_sync_and_stale_exec_guard(self):
+        """監査1: strict apply 入力読込(開始前0/開始後4人8票)・1引数date変換・進捗結果同期・古い実行ID拒否。"""
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from core.storage import LocalDBStorageClient
+
+        d_dec10 = datetime.date(2026, 12, 10)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"LOTTERY_WORKFLOW_STRICT": "1"}), patch(
+            "core.account_management.today_jst", return_value=d_dec10
+        ):
+            db = LocalDatabase(Path(tmp) / "test.db")
+            _seed_jan2027_4evening_1night(db, "2027-01", today=d_dec10)
+            client = LocalDBStorageClient(SimpleNamespace(target_ym="2027-01", alloc_phase="evening"), tool_key="apply", db=db)
+
+            # 開始前は例外にならず0件（未開始票を送らない）
+            self.assertEqual(len(client.read_input_rows()), 0)
+
+            run1 = start_evening_submission(db, "2027-01", today=d_dec10)
+            self.assertTrue(run1["ok"], run1)
+            with patch.dict(os.environ, {"LOTTERY_EXECUTION_ID": run1["execution_id"]}):
+                rows = client.read_input_rows()
+                self.assertEqual(len(rows), 4)
+                # 1名義につき2希望 -> 8票相当。append_progress_rows で結果を書き戻す
+                op0 = run1["queued_ops"][0]
+                client.append_progress_rows([[1, op0["user_id"], op0["pref_index"], "DONE", "entry", "ok", "2026/12/10 10:00:00"]])
+                updated = db.get_workflow_op(op0["op_uid"])
+                self.assertEqual(updated["status"], "completed_screen")
+
+                # 別の古い実行IDからの更新は拒否される
+                op1 = run1["queued_ops"][1]
+                stale = record_evening_op_outcome(db, "2027-01", op1["op_uid"], outcome="retryable", execution_id="old-exec-id", error="stale")
+                self.assertFalse(stale["ok"])
+                self.assertTrue(stale.get("stale_execution"))
+                self.assertEqual(db.get_workflow_op(op1["op_uid"])["status"], "sending")
+
+    def test_12_application_window_cutoff_and_resume_only_pending(self):
+        """監査2: JST申込期間(前月1〜10日)外ブロックと、resume_only=Trueでもpending枠が残らないバグ修正。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            db = LocalDatabase(Path(tmp) / "test.db")
+            _seed_jan2027_4evening_1night(db, "2027-01", today=datetime.date(2026, 12, 10))
+            blocked = start_evening_submission(db, "2027-01", today=datetime.date(2026, 12, 11))
+            self.assertFalse(blocked["ok"])
+            self.assertTrue(len(get_step4_state(db, "2027-01", today=datetime.date(2026, 12, 11))["blockers"]) >= 1)
+
+            ops = get_step4_state(db, "2027-01", today=datetime.date(2026, 12, 10))["ops"]
+            for op in ops[:7]:
+                db.upsert_workflow_op(op["op_uid"], op["plan_id"], "2027-01", phase="evening", status="applied")
+            # 残り1件は未開始 (pending/planned) のまま resume_only=True を呼んでも対象に含まれること
+            res = start_evening_submission(db, "2027-01", resume_only=True, today=datetime.date(2026, 12, 10))
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(len(res["queued_ops"]), 1)
+            self.assertEqual(res["queued_ops"][0]["op_uid"], ops[7]["op_uid"])
+
+    def test_13_recommit_dedup_and_step5_one_to_one_match(self):
+        """監査3: 停止後の③再確定で8票から16票へ倍増せず、⑤照合が実績1件につき1票だけ一致させること。"""
+        d_dec10 = datetime.date(2026, 12, 10)
+        with tempfile.TemporaryDirectory() as tmp:
+            db = LocalDatabase(Path(tmp) / "test.db")
+            _seed_jan2027_4evening_1night(db, "2027-01", today=d_dec10)
+            run = start_evening_submission(db, "2027-01", today=d_dec10)
+            self.assertTrue(run["ok"])
+            mark_evening_ops_stopped(db, "2027-01")
+            recommit = commit_step3_handoff(db, "2027-01", today=d_dec10)
+            self.assertTrue(recommit["ok"], recommit)
+            st4 = get_step4_state(db, "2027-01", today=d_dec10)
+            self.assertEqual(st4["summary"]["total_ops"], 8)
+            self.assertEqual(st4["summary"]["sendable_count"], 8)
+
+            obs = {}
+            for op in st4["ops"]:
+                obs.setdefault(op["user_id"], []).append(
+                    {"play_date": op["play_date"], "slot_row": op["slot_row"], "park_code": op["park_code"]}
+                )
+            save_site_observations(db, "2027-01", "applied_list", obs)
+            rec = reconcile_evening_applications(db, "2027-01")
+            self.assertEqual(rec["matched_count"], 8)
+
+    def test_14_step6_cross_user_cancel_unresolved_capacity_and_night_count_fail(self):
+        """監査4: 別名義取消拒否、未解決夕方枠の2枠上限占有、夜申込数取得失敗の夕方フォールバック禁止。"""
+        d_dec10 = datetime.date(2026, 12, 10)
+        with tempfile.TemporaryDirectory() as tmp:
+            db = LocalDatabase(Path(tmp) / "test.db")
+            _seed_jan2027_4evening_1night(db, "2027-01", today=d_dec10)
+            ops = get_step4_state(db, "2027-01", today=d_dec10)["ops"]
+            for op in ops[:7]:
+                db.upsert_workflow_op(op["op_uid"], op["plan_id"], "2027-01", phase="evening", status="matched")
+            # ops[7] を結果不明 (unknown) にする
+            db.upsert_workflow_op(ops[7]["op_uid"], ops[7]["plan_id"], "2027-01", phase="evening", status="unknown")
+
+            # 別名義 (1005) で ops[0] (1001) の取消を拒否
+            bad = create_or_toggle_night_proposal(
+                db, "2027-01", action_type="cancel", user_id="1005", target_op_uid=ops[0]["op_uid"]
+            )
+            self.assertFalse(bad["ok"])
+
+            # ops[7] (unknown) の持ち主は既に 1 matched + 1 unknown = 2枠占有なので追加不可
+            u_unk = ops[7]["user_id"]
+            st6 = get_step6_state(db, "2027-01", today=d_dec10)
+            pool_u = next(r for r in st6["account_pool"] if r["user_id"] == u_unk)
+            self.assertEqual(pool_u["remaining_capacity"], 0)
+            # Step ⑤未解決ありの「夕方通りで確定」は拒否
+            self.assertFalse(keep_evening_without_changes(db, "2027-01")["ok"])
+
+            # 夕方数は ok でも夜の申込数取得が failed なら needs_refetch=True で夕方数へフォールバックしない
+            save_park_counts_for_month(
+                db,
+                "2027-01",
+                "evening",
+                [{"play_date": "2027-01-13", "park_code": "hikari", "slot_row": 5, "total_count": 10, "fetch_status": "ok"}],
+            )
+            save_park_counts_for_month(
+                db,
+                "2027-01",
+                "night",
+                [{"play_date": "2027-01-13", "park_code": "hikari", "slot_row": 5, "total_count": None, "fetch_status": "failed"}],
+            )
+            st6_fail = get_step6_state(db, "2027-01", today=d_dec10)
+            row_h17 = next(
+                r for r in st6_fail["slot_matrix"]
+                if r["play_date"] == "2027-01-13" and r["park_code"] == "hikari" and r["slot_row"] == 5
+            )
+            self.assertTrue(row_h17["needs_refetch"])
+            self.assertIsNone(row_h17["recommended_votes"])
+
+    def test_15_fresh_fetch_and_protected_win_and_unsubmitted_closure_and_shadow_counts(self):
+        """監査5: FRESH_FETCH再取得、確定済み当選保護、未送信月の通常締め拒否＆月締めロック、②resume判定、幽霊plan_events防止。"""
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from core.court_results import skip_all_wins
+        from core.lottery_progress import SimpleProgressTracker
+        from core.storage import LocalCountsStorageClient, LocalDBStorageClient
+
+        d_dec10 = datetime.date(2026, 12, 10)
+        with tempfile.TemporaryDirectory() as tmp:
+            db = LocalDatabase(Path(tmp) / "test.db")
+            # 未送信の月で通常締めは拒否され resume_step が返る
+            _seed_jan2027_4evening_1night(db, "2027-02", today=datetime.date(2027, 1, 5))
+            unsub = close_monthly_workflow(db, "2027-02")
+            self.assertFalse(unsub["ok"])
+            self.assertTrue(unsub.get("needs_confirm"))
+            self.assertIsNotNone(unsub.get("resume_step"))
+
+            # resume summary が Step ② (events あり) を正しく判定し、全落選時は Step ⑪ へ進む
+            resume2 = get_monthly_resume_summary(db, "2027-02", today=datetime.date(2027, 1, 5))
+            self.assertEqual(resume2["step_statuses"]["2"], "done")
+
+            # FRESH_FETCH=1 で完了済みアカウントを再取得対象にする
+            res_client = LocalDBStorageClient(SimpleNamespace(target_ym="2027-02"), tool_key="reserve", db=db)
+            res_client.replace_output_rows([["1001", "", "", ""]], ["会員番号", "日付", "時間帯", "公園"])
+            tracker_normal = SimpleProgressTracker(res_client, ["会員番号", "日付", "時間帯", "公園"])
+            self.assertIn("1001", tracker_normal.load_done_ids())
+            with patch.dict(os.environ, {"LOTTERY_FRESH_FETCH": "1"}):
+                tracker_fresh = SimpleProgressTracker(res_client, ["会員番号", "日付", "時間帯", "公園"])
+                self.assertNotIn("1001", tracker_fresh.load_done_ids())
+
+            # LocalCountsStorageClient.save_counts が plan_days 未登録日に影行を作らないこと
+            cnt_client = LocalCountsStorageClient(SimpleNamespace(target_ym="2027-02"), db=db)
+            cnt_client.save_counts("evening", ["2027-02-10"], [], {"0210_1700": 5, "0210_1900": 2}, {}, "読取不可")
+            plan2 = db.get_or_create_plan("2027-02")
+            self.assertEqual([d for d in db.list_plan_days(plan2["id"]) if d["play_date"] == "2027-02-10"], [])
+
+            # 確定済み・予約済みの当選枠は toggle/skip_all で見送りに上書きされない
+            _seed_jan2027_4evening_1night(db, "2027-01", today=d_dec10)
+            ops1 = get_step4_state(db, "2027-01", today=d_dec10)["ops"]
+            for op in ops1:
+                db.upsert_workflow_op(op["op_uid"], op["plan_id"], "2027-01", phase="evening", status="matched")
+            keep_evening_without_changes(db, "2027-01")
+
+            # まず全件落選の場合は resume summary が Step 11 へ誘導することを確認
+            elect_lost = {u: [] for u in ("1001", "1002", "1003", "1004")}
+            save_site_observations(db, "2027-01", "elect", elect_lost)
+            reconcile_lottery_outcomes(db, "2027-01")
+            res_lost = get_monthly_resume_summary(db, "2027-01", today=d_dec10)
+            self.assertEqual(res_lost["current_step"], 11)
+
+            # 1件当選を確定→予約確認→保護→月締め
+            elect_one_win = {u: [] for u in ("1001", "1002", "1003", "1004")}
+            elect_one_win[ops1[0]["user_id"]].append(
+                {"play_date": ops1[0]["play_date"], "slot_row": ops1[0]["slot_row"], "park_code": ops1[0]["park_code"]}
+            )
+            save_site_observations(db, "2027-01", "elect", elect_one_win)
+            st8 = reconcile_lottery_outcomes(db, "2027-01")["state"]
+            self.assertEqual(len(st8["won_outcomes"]), 1)
+            w_uid = st8["won_outcomes"][0]["outcome_uid"]
+            self.assertTrue(toggle_win_selection(db, "2027-01", w_uid, "confirm")["ok"])
+            self.assertTrue(record_win_confirmation(db, "2027-01", w_uid, status="confirmed", purpose="練習", people_count=4)["ok"])
+            self.assertFalse(toggle_win_selection(db, "2027-01", w_uid, "skip")["ok"])
+            self.assertFalse(skip_all_wins(db, "2027-01")["ok"])
+            save_site_observations(
+                db,
+                "2027-01",
+                "reserve",
+                {ops1[0]["user_id"]: [{"play_date": ops1[0]["play_date"], "slot_row": ops1[0]["slot_row"], "park_code": ops1[0]["park_code"]}]},
+            )
+            reconcile_reservations(db, "2027-01")
+            closed = close_monthly_workflow(db, "2027-01")
+            self.assertTrue(closed["ok"], closed)
+            # 月締め後は更新操作がロックされる
+            self.assertFalse(record_win_confirmation(db, "2027-01", w_uid, status="skipped")["ok"])
+            self.assertFalse(record_evening_op_outcome(db, "2027-01", ops1[0]["op_uid"], outcome="stopped")["ok"])
 
 
 if __name__ == "__main__":

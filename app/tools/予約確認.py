@@ -49,14 +49,15 @@ class ReservationBrowser(BaseBrowser):
 
     def extract_reservation(self, user_id):
         soup = BeautifulSoup(self.driver.page_source, "html.parser")
-        if soup.find(string="該当する予約はありません。"):
+        if soup.find(string=lambda s: s and "該当する予約はありません。" in s):
             return [[user_id, "", "", ""]]
         table = soup.find("table", class_="table sp-block-table")
         if not table:
-            return [[user_id, "", "", ""]]
+            return [[user_id, "取得失敗", "", ""]]
         tbody = table.find("tbody", recursive=False)
         rows = []
-        for tr in tbody.find_all("tr", recursive=False):
+        tr_iter = tbody.find_all("tr", recursive=False) if tbody else table.find_all("tr")[1:]
+        for tr in tr_iter:
             tds = tr.find_all("td")
             if len(tds) >= 4:
                 date_text = TextNormalizer.normalize_date_text(tds[1].text)

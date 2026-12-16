@@ -229,6 +229,11 @@ def migrate_legacy_plan_days(db, plan_id, target_ym):
         for ev in existing_events
         if ev.get("legacy_plan_day_id") is not None
     }
+    existing_event_dates = {
+        str(ev.get("play_date") or "").strip()
+        for ev in existing_events
+        if str(ev.get("play_date") or "").strip()
+    }
     now = now_jst_iso()
     migrated_events = 0
 
@@ -245,18 +250,27 @@ def migrate_legacy_plan_days(db, plan_id, target_ym):
         c17 = int(day.get("desired_courts_17") or 0)
         c19 = int(day.get("desired_courts_19") or 0)
         memo = str(day.get("memo") or "").strip()
-
-        db.create_plan_event(
-            plan_id,
-            pd,
-            event_type=event_type,
-            selected_park_code=park_code,
-            desired_courts_17=c17,
-            desired_courts_19=c19,
-            memo=memo,
-            legacy_plan_day_id=day_id,
+        is_shadow_counts_row = (
+            c17 == 0
+            and c19 == 0
+            and not memo
+            and day.get("evening_votes_17") is None
+            and day.get("evening_votes_19") is None
         )
-        migrated_events += 1
+
+        if pd not in existing_event_dates and not is_shadow_counts_row:
+            db.create_plan_event(
+                plan_id,
+                pd,
+                event_type=event_type,
+                selected_park_code=park_code,
+                desired_courts_17=c17,
+                desired_courts_19=c19,
+                memo=memo,
+                legacy_plan_day_id=day_id,
+            )
+            existing_event_dates.add(pd)
+            migrated_events += 1
 
         if park_code:
             for slot_row, field_name in ((5, "evening_votes_17"), (6, "evening_votes_19")):

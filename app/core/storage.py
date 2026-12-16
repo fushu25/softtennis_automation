@@ -61,7 +61,7 @@ def _row_to_result_dict(tool_key, row, row_order):
     status = ""
     if tool_key == "elect":
         col1 = cells[1] if len(cells) > 1 else ""
-        if col1 in {"ログイン不可", "一時停止期間中"}:
+        if col1 in {"ログイン不可", "一時停止期間中", "取得失敗", "読取失敗"}:
             status = "SKIP"
         elif col1:
             status = "WIN"
@@ -228,7 +228,8 @@ class LocalDBStorageClient:
                 os.getenv("LOTTERY_ALLOC_VERSION", "").strip()
             )
             if strict_mode:
-                from core.court_execution import STEP4_SENDABLE_STATUSES, _safe_json_loads
+                from core.court_allocation import get_step3_state
+                from core.court_execution import _check_step3_staleness, _safe_json_loads
                 from core.planner import date_to_grid_position
 
                 ver_raw = os.getenv("LOTTERY_ALLOC_VERSION", "").strip()
@@ -237,23 +238,50 @@ class LocalDBStorageClient:
                 if not ver_rec:
                     return []
                 parks = self.db.get_parks_by_code()
-                try:
-                    y_int, m_int = (int(x) for x in str(self.target_ym).split("-", 1))
-                except Exception:
-                    y_int, m_int = None, None
                 reserved_night = set(
                     ver_rec.get("reserved_night_user_ids")
                     or _safe_json_loads(ver_rec.get("reserved_night_user_ids_json"), [])
                 )
-                ops = self.db.list_workflow_ops(plan["id"], include_superseded=False)
                 sendable_phases = {"evening", "night"} if self.alloc_phase == "all" else {self.alloc_phase}
-                sendable_ops = [
+                if "evening" in sendable_phases:
+                    step3_state = get_step3_state(self.db, self.target_ym, auto_init=False)
+                    committed, _, _, stale_reasons = _check_step3_staleness(plan, step3_state)
+                    if not committed or stale_reasons:
+                        sendable_phases.discard("evening")
+                if not sendable_phases:
+                    return []
+
+                ops = self.db.list_workflow_ops(plan["id"], include_superseded=False)
+                sending_ops = [
                     op
                     for op in ops
                     if op.get("phase") in sendable_phases
-                    and op.get("status") in STEP4_SENDABLE_STATUSES
+                    and op.get("status") == "sending"
                     and not (op.get("phase") == "evening" and op.get("user_id") in reserved_night)
                 ]
+                exec_env = os.getenv("LOTTERY_EXECUTION_ID", "").strip()
+                if exec_env:
+                    sendable_ops = [
+                        op for op in sending_ops
+                        if str(op.get("active_execution_id") or "").strip() == exec_env
+                    ]
+                else:
+                    exec_ids = {
+                        str(op.get("active_execution_id") or "").strip()
+                        for op in sending_ops
+                        if str(op.get("active_execution_id") or "").strip()
+                    }
+                    if len(exec_ids) == 1:
+                        only_exec = next(iter(exec_ids))
+                        sendable_ops = [
+                            op for op in sending_ops
+                            if str(op.get("active_execution_id") or "").strip() == only_exec
+                        ]
+                    else:
+                        sendable_ops = []
+                if not sendable_ops:
+                    return []
+
                 grouped = {}
                 order = []
                 for op in sendable_ops:
@@ -266,8 +294,8 @@ class LocalDBStorageClient:
                         pref = 2 if 1 in grouped[uid] else 1
                     pk = str(op.get("park_code", "")).strip()
                     park = parks.get(pk, {})
-                    if y_int and m_int and op.get("play_date"):
-                        wo, ci = date_to_grid_position(y_int, m_int, op["play_date"])
+                    if op.get("play_date"):
+                        wo, ci = date_to_grid_position(op["play_date"])
                     else:
                         wo, ci = 0, 0
                     grouped[uid][pref] = {
@@ -328,8 +356,7 @@ class LocalDBStorageClient:
                     if o.get("result_status") == "won" and int(o.get("selected", 0) or 0) == 1 and uid and uid not in seen:
                         seen.add(uid)
                         win_users.append([uid])
-                if win_users:
-                    return win_users
+                return win_users
             elect_rows = self.db.list_tool_results("elect", self.target_ym)
             if elect_rows:
                 win_users = []
@@ -367,14 +394,84 @@ class LocalDBStorageClient:
         ]
         self.db.append_tool_results(self.tool_key, self.target_ym, items)
         self._sync_account_limit_from_rows(rows)
+        self._sync_apply_outcomes(rows, with_row_index=False)
         self._sync_workflow_observations()
+
+    def _sync_apply_outcomes(self, rows, *, with_row_index=False):
+        if self.tool_key != "apply" or not rows:
+            return
+        strict_mode = os.getenv("LOTTERY_WORKFLOW_STRICT", "").strip() == "1" or bool(
+            os.getenv("LOTTERY_ALLOC_VERSION", "").strip()
+        )
+        if not strict_mode:
+            return
+        plan = self.db.get_or_create_plan(self.target_ym)
+        if plan.get("month_closed_at"):
+            return
+        from core.court_execution import record_evening_op_outcome
+        from core.court_readjustment import record_night_op_outcome
+
+        status_map = {
+            "DONE": "completed_screen",
+            "SKIP": "skipped",
+            "ERROR": "retryable",
+        }
+        exec_env = os.getenv("LOTTERY_EXECUTION_ID", "").strip()
+        target_phases = {"evening", "night"} if self.alloc_phase == "all" else {self.alloc_phase}
+        ops = self.db.list_workflow_ops(plan["id"], include_superseded=False)
+        sending_by_key = {}
+        for op in ops:
+            if op.get("phase") not in target_phases or op.get("status") != "sending":
+                continue
+            active_exec = str(op.get("active_execution_id") or "").strip()
+            if exec_env and active_exec != exec_env:
+                continue
+            key = (str(op.get("user_id", "")).strip(), int(op.get("pref_index", 0) or 0))
+            sending_by_key[key] = op
+
+        for raw in rows:
+            cells = list(raw[1:]) if with_row_index else list(raw)
+            if len(cells) < 3:
+                continue
+            uid = str(cells[0]).strip()
+            try:
+                pref_idx = int(str(cells[1]).strip())
+            except Exception:
+                continue
+            raw_status = str(cells[2]).strip()
+            outcome = status_map.get(raw_status)
+            if not uid or not outcome:
+                continue
+            op = sending_by_key.get((uid, pref_idx))
+            if not op:
+                continue
+            memo = str(cells[4]).strip() if len(cells) > 4 else ""
+            exec_ref = exec_env or str(op.get("active_execution_id") or "").strip()
+            if op.get("phase") == "evening":
+                record_evening_op_outcome(
+                    self.db,
+                    self.target_ym,
+                    op["op_uid"],
+                    outcome=outcome,
+                    execution_id=exec_ref,
+                    error=memo,
+                )
+            elif op.get("phase") == "night":
+                record_night_op_outcome(
+                    self.db,
+                    self.target_ym,
+                    op["op_uid"],
+                    outcome=outcome,
+                    execution_id=exec_ref,
+                    error=memo,
+                )
 
     def _sync_workflow_observations(self):
         if self.tool_key not in {"applied_list", "elect", "reserve"}:
             return
         from core.court_execution import sync_tool_results_to_observations
 
-        sync_tool_results_to_observations(self.db, self.target_ym, self.tool_key)
+        sync_tool_results_to_observations(self.db, self.target_ym, self.tool_key, force=True)
 
     def replace_output_rows(self, rows, header=None):
         if header and not self.output_header:
@@ -385,6 +482,7 @@ class LocalDBStorageClient:
         ]
         self.db.replace_tool_results(self.tool_key, self.target_ym, items)
         self._sync_account_limit_from_rows(rows)
+        self._sync_apply_outcomes(rows, with_row_index=False)
         self._sync_workflow_observations()
 
     def ensure_progress_header(self, header=None):
@@ -399,6 +497,8 @@ class LocalDBStorageClient:
             # 行番号付き [row_index, user_id, penalty, expiry] から本体を取り出して即時保存する。
             stripped = [list(r[1:]) if len(r) > 1 else list(r) for r in rows]
             self._sync_account_limit_from_rows(stripped)
+        elif self.tool_key == "apply" and rows:
+            self._sync_apply_outcomes(rows, with_row_index=True)
 
     def delete_progress_sheet(self):
         self.db.clear_progress_rows(self._progress_key())
@@ -455,6 +555,11 @@ class LocalCountsStorageClient:
                 return None
 
         def _save_phase(phase, date_values):
+            existing_day_dates = {
+                str(d.get("play_date") or "").strip()
+                for d in self.db.list_plan_days(plan["id"])
+                if d.get("play_date")
+            }
             park_records = []
             for raw_date in date_values:
                 md = parse_md(raw_date)
@@ -473,7 +578,7 @@ class LocalCountsStorageClient:
                     "hikari_17": h17,
                     "hikari_19": h19,
                 }
-                if ym_year is not None and len(str(raw_date)) >= 10:
+                if ym_year is not None and len(str(raw_date)) >= 10 and str(raw_date).strip() in existing_day_dates:
                     self.db.save_day_counts(plan["id"], raw_date, phase, counts)
                 for pk, sr, val in (
                     ("sarue", 5, s17),

@@ -1,3 +1,4 @@
+import os
 import threading
 from datetime import datetime, timedelta, timezone
 
@@ -60,14 +61,16 @@ class SimpleProgressTracker:
         return f"{user_id} 完了"
 
     def load_done_ids(self):
+        fresh_fetch = os.getenv("LOTTERY_FRESH_FETCH", "").strip() == "1"
         output_done = set()
         progress_done = set()
-        for row in self.sheets.load_output_rows():
-            if not row or self._is_header_row(row):
-                continue
-            user_id = str(row[0]).strip()
-            if user_id:
-                output_done.add(user_id)
+        if not fresh_fetch:
+            for row in self.sheets.load_output_rows():
+                if not row or self._is_header_row(row):
+                    continue
+                user_id = str(row[0]).strip()
+                if user_id:
+                    output_done.add(user_id)
         for row in self.sheets.load_progress_rows():
             if not row or self._is_header_row(row):
                 continue
@@ -135,9 +138,35 @@ class SimpleProgressTracker:
 
         entries.sort(key=lambda x: x[0])
         existing = self.sheets.load_output_rows()
+        width = len(self.output_header)
+        fresh_fetch = os.getenv("LOTTERY_FRESH_FETCH", "").strip() == "1"
+        if fresh_fetch:
+            refetched_uids = {
+                str(row_data[0]).strip()
+                for _, row_data in entries
+                if row_data and str(row_data[0]).strip()
+            }
+            kept_existing = [
+                self._pad_row(row, width)[:width]
+                for row in existing
+                if row and not self._is_header_row(row) and str(row[0]).strip() not in refetched_uids
+            ]
+            seen_fresh = set()
+            fresh_rows = []
+            for _, row_data in entries:
+                key = tuple(row_data)
+                if key in seen_fresh:
+                    continue
+                seen_fresh.add(key)
+                fresh_rows.append(row_data)
+            self.sheets.ensure_output_header(self.output_header)
+            self.sheets.replace_output_rows(kept_existing + fresh_rows, self.output_header)
+            if delete_progress:
+                self.sheets.delete_progress_sheet()
+            return len(fresh_rows)
+
         # Googleは末尾の空セルを省略する。転記後の削除失敗→再実行でも
         # 空欄の有無だけで別の行と判定しないよう、一時進捗と同じ形に揃える。
-        width = len(self.output_header)
         existing_set = {
             tuple(str(cell).strip() for cell in self._pad_row(row, width)[:width])
             for row in existing
@@ -206,19 +235,21 @@ class LotteryProgressTracker:
         return (user_id, int(pref_index))
 
     def load_done_entries(self):
+        strict_mode = os.getenv("LOTTERY_WORKFLOW_STRICT", "").strip() == "1"
         output_done = set()
         progress_done = set()
-        for row in self.sheets.load_output_rows():
-            if not row or self._is_header_row(row):
-                continue
-            user_id, pref_value, status = self._parse_progress_row(row)
-            if not user_id:
-                continue
-            pref_index = self._parse_pref_index(pref_value)
-            if pref_index is None:
-                continue
-            if status in self.DONE_STATUSES:
-                output_done.add(self.progress_key(user_id, pref_index))
+        if not strict_mode:
+            for row in self.sheets.load_output_rows():
+                if not row or self._is_header_row(row):
+                    continue
+                user_id, pref_value, status = self._parse_progress_row(row)
+                if not user_id:
+                    continue
+                pref_index = self._parse_pref_index(pref_value)
+                if pref_index is None:
+                    continue
+                if status in self.DONE_STATUSES:
+                    output_done.add(self.progress_key(user_id, pref_index))
         for row in self.sheets.load_progress_rows():
             if not row or self._is_header_row(row):
                 continue

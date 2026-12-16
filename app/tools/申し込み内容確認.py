@@ -56,7 +56,9 @@ class ApplyListBrowser(BaseBrowser):
         soup = BeautifulSoup(self.driver.page_source, "html.parser")
         table = soup.select_one("#lottery-application table.sp-block-table")
         if not table:
-            return [user_id, "", "", "", "", "", ""]
+            if soup.find("table") or soup.find(string=lambda s: s and "該当する" in s):
+                return [user_id, "", "", "", "", "", ""]
+            return [user_id, "取得失敗", "", "", "", "", ""]
 
         items = []
         for tr in table.find_all("tr")[1:]:

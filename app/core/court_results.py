@@ -67,6 +67,20 @@ def _dump_detail(meta):
     return json.dumps(meta, ensure_ascii=False)
 
 
+def _is_protected_win_outcome(row):
+    """確定操作済み・予約番号入力済み・サイト上で予約確認済みの当選枠は保護する。"""
+    detail_meta = _parse_detail(row)
+    if str(row.get("confirm_status") or "").strip() in {"confirmed", "submitted_waiting_reserve"}:
+        return True
+    if str(detail_meta.get("reservation_status") or "").strip() == "verified_reserved":
+        return True
+    if int(row.get("secured_courts", 0) or 0) > 0:
+        return True
+    if str(row.get("reservation_no") or "").strip():
+        return True
+    return False
+
+
 def _derive_selection_status(row):
     if int(row.get("selected", 0) or 0) == 1:
         return "confirm"
@@ -132,10 +146,11 @@ def _format_outcome(row, accounts_by_id, parks_by_code):
 def reconcile_lottery_outcomes(db, target_ym=None):
     """Step ⑧: 最終申込み一覧とサイトの抽選当落（および既存予約確認）結果を突合する。"""
     ym = str(target_ym or default_target_ym()).strip()
+    plan = db.get_or_create_plan(ym)
+    if plan.get("month_closed_at"):
+        return {"ok": False, "month_closed": True, "message": "この対象月は月締め済みのため再照合できません。", "state": get_step8_state(db, ym)}
     sync_tool_results_to_observations(db, ym, "elect")
     sync_tool_results_to_observations(db, ym, "reserve")
-
-    plan = db.get_or_create_plan(ym)
     parks_by_code = db.get_parks_by_code()
     final_items = _final_application_items(db, plan, ym)
 
@@ -373,6 +388,7 @@ def get_step8_state(db, target_ym=None):
             "won_count": len(won),
             "lose_count": len(lost),
             "unconfirmed_count": len(unconfirmed),
+            "fetch_failed_count": len(fetch_failed_users),
             "already_reserved_count": already_reserved_count,
             "all_lost": all_lost,
         },
@@ -470,12 +486,21 @@ def toggle_win_selection(db, target_ym, outcome_uid, decision, *, note=""):
     if decision not in {"confirm", "skip", "unselected"}:
         return {"ok": False, "message": "選択状態は confirm / skip / unselected のみ指定できます。"}
     plan = db.get_or_create_plan(ym)
+    if plan.get("month_closed_at"):
+        return {"ok": False, "month_closed": True, "message": "この対象月は月締め済みのため変更できません。", "state": get_step9_state(db, ym)}
     rows = [r for r in db.list_lottery_outcomes(plan["id"]) if r["outcome_uid"] == outcome_uid]
     if not rows:
         return {"ok": False, "message": "指定された当選データが見つかりません。"}
     cur = rows[0]
     if cur.get("result_status") != "won":
         return {"ok": False, "message": "当選確定済みの結果のみ選択できます。"}
+    if decision in {"skip", "unselected"} and _is_protected_win_outcome(cur):
+        return {
+            "ok": False,
+            "protected": True,
+            "message": "確定入力済みまたはサイト上で予約確認済みの当選枠は見送り・未選択へ変更できません。",
+            "state": get_step9_state(db, ym),
+        }
 
     sel_val = 1 if decision == "confirm" else 0
     skip_val = 1 if decision == "skip" else 0
@@ -497,8 +522,15 @@ def toggle_win_selection(db, target_ym, outcome_uid, decision, *, note=""):
 def skip_all_wins(db, target_ym, *, reason="当月は確保を見送る"):
     ym = str(target_ym or default_target_ym()).strip()
     plan = db.get_or_create_plan(ym)
+    if plan.get("month_closed_at"):
+        return {"ok": False, "month_closed": True, "message": "この対象月は月締め済みのため変更できません。", "state": get_step9_state(db, ym)}
+    skipped_count = 0
+    protected_count = 0
     for cur in db.list_lottery_outcomes(plan["id"]):
         if cur.get("result_status") != "won":
+            continue
+        if _is_protected_win_outcome(cur):
+            protected_count += 1
             continue
         detail_meta = _parse_detail(cur)
         detail_meta["notes"] = reason
@@ -513,7 +545,26 @@ def skip_all_wins(db, target_ym, *, reason="当月は確保を見送る"):
             secured_courts=0,
             detail=_dump_detail(detail_meta),
         )
-    return {"ok": True, "state": get_step9_state(db, ym)}
+        skipped_count += 1
+    if protected_count > 0 and skipped_count == 0:
+        return {
+            "ok": False,
+            "protected_count": protected_count,
+            "skipped_count": 0,
+            "message": f"確定済みまたは予約確認済みの枠が {protected_count} 件あるため一括見送りできませんでした。",
+            "state": get_step9_state(db, ym),
+        }
+    return {
+        "ok": True,
+        "skipped_count": skipped_count,
+        "protected_count": protected_count,
+        "message": (
+            f"{skipped_count} 件を見送りに設定しました（確定/予約済み {protected_count} 件は保護しました）。"
+            if protected_count
+            else f"{skipped_count} 件を見送りに設定しました。"
+        ),
+        "state": get_step9_state(db, ym),
+    }
 
 
 def _parse_people_count(value):
@@ -589,6 +640,8 @@ def update_win_confirm_form(
     """Step ⑩の入力フォーム（利用目的・予定人数・予約番号・メモ）を下書き保存する。"""
     ym = str(target_ym or default_target_ym()).strip()
     plan = db.get_or_create_plan(ym)
+    if plan.get("month_closed_at"):
+        return {"ok": False, "month_closed": True, "message": "この対象月は月締め済みのため更新できません。", "state": get_step10_state(db, ym)}
     rows = [r for r in db.list_lottery_outcomes(plan["id"]) if r["outcome_uid"] == outcome_uid]
     if not rows:
         return {"ok": False, "message": "対象の当選枠が見つかりません。"}
@@ -628,6 +681,8 @@ def record_win_confirmation(
         return {"ok": False, "message": f"不正な確定状態です: {status}"}
 
     plan = db.get_or_create_plan(ym)
+    if plan.get("month_closed_at"):
+        return {"ok": False, "month_closed": True, "message": "この対象月は月締め済みのため更新できません。", "state": get_step10_state(db, ym)}
     rows = [r for r in db.list_lottery_outcomes(plan["id"]) if r["outcome_uid"] == outcome_uid]
     if not rows:
         return {"ok": False, "message": "対象の当選枠が見つかりません。"}
@@ -682,9 +737,10 @@ def record_win_confirmation(
 def reconcile_reservations(db, target_ym=None):
     """Step ⑪: サイトの予約確認結果を厳密突合（今月・テニスのみ、重複排除、公園/時刻相殺禁止、反映待ち分離）。"""
     ym = str(target_ym or default_target_ym()).strip()
-    sync_tool_results_to_observations(db, ym, "reserve")
-
     plan = db.get_or_create_plan(ym)
+    if plan.get("month_closed_at"):
+        return {"ok": False, "month_closed": True, "message": "この対象月は月締め済みのため再照合できません。", "state": get_step11_state(db, ym)}
+    sync_tool_results_to_observations(db, ym, "reserve")
     parks_by_code = db.get_parks_by_code()
     obs_by_uid = {str(o["user_id"]).strip(): o for o in db.list_site_observations(ym, "reserve")}
 
@@ -926,7 +982,57 @@ def get_step11_state(db, target_ym=None):
 
     closure = _safe_json_loads(plan.get("month_closure_json"), {})
     closed_at = str(plan.get("month_closed_at") or "")
-    has_blocking_issues = bool(pending_reflection_items or fetch_failed_items or duplicate_site_slots or unverified_items)
+
+    s3 = get_step3_state(db, ym, auto_init=False)
+    s4 = get_step4_state(db, ym)
+    s5 = get_step5_state(db, ym)
+    s6 = get_step6_state(db, ym)
+    s7 = get_step7_state(db, ym)
+    s8 = get_step8_state(db, ym)
+    s9 = get_step9_state(db, ym)
+    s10 = get_step10_state(db, ym)
+
+    upstream_blockers = []
+    resume_step = None
+
+    def _add_blocker(step_num, message):
+        nonlocal resume_step
+        upstream_blockers.append({"step": step_num, "message": message})
+        if resume_step is None or step_num < resume_step:
+            resume_step = step_num
+
+    if int((s3.get("handoff_validation") or {}).get("committed_version", 0) or 0) <= 0 or s4.get("needs_recalc"):
+        _add_blocker(3, "③ 割り振りが未確定または要再計算です")
+    if (
+        s4["summary"]["total_ops"] == 0
+        or s4["summary"]["sending_count"] > 0
+        or s4["summary"]["sendable_count"] > 0
+        or s4["summary"].get("unknown_count", 0) > 0
+    ):
+        _add_blocker(4, "④ 夕方申込みに未送信・停止・結果不明が残っています")
+    if not s5.get("can_proceed_to_step6"):
+        _add_blocker(5, "⑤ 夕方申込みの照合・未反映処理が完了していません")
+    if not s6.get("step6_mode"):
+        _add_blocker(6, "⑥ 夜の最終調整または「夕方通りで確定」が完了していません")
+    if not s7.get("can_proceed_to_step8"):
+        _add_blocker(7, "⑦ 夜の追加・手動取消の反映が完了していません")
+    if (
+        s8["summary"]["total_checked"] == 0
+        or s8["summary"]["unconfirmed_count"] > 0
+        or len(s8.get("fetch_failed_users") or []) > 0
+    ):
+        _add_blocker(8, "⑧ 当落結果が未取得・未確認・取得失敗です")
+    if s9["summary"]["won_count"] > 0 and s9["summary"]["pending_count"] > 0:
+        _add_blocker(9, "⑨ 当選枠の確保/見送り選択が完了していません")
+    if s10["summary"]["total_selected"] > 0 and not s10.get("can_proceed_to_step11"):
+        _add_blocker(10, "⑩ 確保枠の確定入力が完了していません")
+
+    has_step11_issues = bool(
+        pending_reflection_items or fetch_failed_items or fetch_failed_users or duplicate_site_slots or unverified_items
+    )
+    if has_step11_issues and (resume_step is None or 11 < resume_step):
+        resume_step = 11
+    has_blocking_issues = has_step11_issues or bool(upstream_blockers)
 
     return {
         "target_ym": ym,
@@ -940,6 +1046,8 @@ def get_step11_state(db, target_ym=None):
         "other_scope_records": other_scope_records,
         "fetch_failed_users": fetch_failed_users,
         "slot_reconciliation": slot_reconciliation,
+        "upstream_blockers": upstream_blockers,
+        "resume_step": resume_step,
         "month_closed": bool(closed_at),
         "month_closed_at": closed_at,
         "month_closure": closure,
@@ -957,17 +1065,26 @@ def get_step11_state(db, target_ym=None):
             "total_verified_courts": sum(s["verified_reserved_count"] for s in slot_reconciliation),
             "total_shortage": sum(s["shortage"] for s in slot_reconciliation),
             "total_excess": sum(s["excess"] for s in slot_reconciliation),
+            "upstream_blocker_count": len(upstream_blockers),
         },
         "can_close_cleanly": not has_blocking_issues,
     }
 
 
 def close_monthly_workflow(db, target_ym=None, *, closure_note="", force_with_note=False):
-    """Step ⑪: 月次締めを記録する（反映待ち・重複・取得失敗がある場合は明示確認が必要）。"""
+    """Step ⑪: 月次締めを記録する（未完了工程・反映待ち・重複・取得失敗がある場合は明示確認が必要）。"""
     ym = str(target_ym or default_target_ym()).strip()
+    plan_check = db.get_or_create_plan(ym)
+    if plan_check.get("month_closed_at"):
+        return {
+            "ok": False,
+            "month_closed": True,
+            "message": f"{ym} は既に月締め済みです（{plan_check.get('month_closed_at')}）。",
+            "state": get_step11_state(db, ym),
+        }
     st = get_step11_state(db, ym)
     if not st["can_close_cleanly"] and not (force_with_note and str(closure_note or "").strip()):
-        reasons = []
+        reasons = [b["message"] for b in st.get("upstream_blockers") or []]
         if st["pending_reflection_items"]:
             reasons.append(f"反映待ち {len(st['pending_reflection_items'])} 件")
         if st["unverified_items"]:
@@ -979,6 +1096,7 @@ def close_monthly_workflow(db, target_ym=None, *, closure_note="", force_with_no
         return {
             "ok": False,
             "needs_confirm": True,
+            "resume_step": st.get("resume_step"),
             "message": f"未解消項目（{', '.join(reasons)}）があるため通常締めできません。事情を記録して締める場合はメモを入力してください。",
             "state": st,
         }
@@ -1014,7 +1132,10 @@ def get_monthly_resume_summary(db, target_ym=None, *, today=None):
     s11 = get_step11_state(db, ym)
 
     step1_done = bool(s1.get("can_proceed_to_step2"))
-    step2_done = bool(s2.get("summary", {}).get("event_count", 0) > 0 and not s2.get("slot_conflicts"))
+    step2_done = bool(
+        len(s2.get("events") or []) > 0
+        and not (s2.get("summary") or {}).get("time_slot_conflicts")
+    )
     step3_committed = bool((s3.get("handoff_validation") or {}).get("committed_version", 0) > 0)
     step3_done = bool(step3_committed and not s4.get("needs_recalc"))
     step4_done = bool(s4["summary"]["total_ops"] > 0 and s4["summary"]["sendable_count"] == 0 and s4["summary"]["sending_count"] == 0)
@@ -1080,6 +1201,11 @@ def get_monthly_resume_summary(db, target_ym=None, *, today=None):
         badge = "要確認"
         headline = f"⑧ 当落結果が未確認の枠が {s8['summary']['unconfirmed_count']} 件あります。"
         cta_label = "⑧ 当落を確認する"
+    elif step8_done and s8["summary"]["unconfirmed_count"] == 0 and (s8["summary"]["all_lost"] or s9["can_skip_to_step11"] or step10_done):
+        current_step = 11
+        badge = "締め確認"
+        headline = "⑪ 予約確認および月次締めを行ってください。"
+        cta_label = "⑪ 予約照合・月次締めを開く"
     elif step7_done and s8["summary"]["total_checked"] == 0:
         current_step = 8
         badge = "次の工程"

@@ -503,9 +503,9 @@
             <p class="canvas-sub" id="step4-subtitle">③で確定した版に沿って、対象枠の送信状態と途中停止後の再開を管理します。</p>
           </div>
           <div class="toolbar-actions">
-            <button id="step4-run-tool-btn" type="button" class="btn btn-ghost">自動送信ツール起動</button>
+            <button id="step4-start-btn" type="button" class="btn btn-ghost">開始記録のみ作成</button>
             <button id="step4-stop-btn" type="button" class="btn btn-danger">途中停止を記録</button>
-            <button id="step4-start-btn" type="button" class="btn btn-primary">夕方申込みを開始</button>
+            <button id="step4-run-tool-btn" type="button" class="btn btn-primary">夕方申込みを実行（自動送信）</button>
           </div>
         </div>
         <div id="step4-blockers" class="ds-callout ds-callout-warn hidden"></div>
@@ -722,8 +722,8 @@
             <p class="canvas-sub">手動取消・夜追加の実行状態と、移動ペアのサイト両面観測（5状態再開表）を確認します。</p>
           </div>
           <div class="toolbar-actions">
-            <button id="step7-run-apply-btn" type="button" class="btn btn-ghost">夜追加ツール起動</button>
-            <button id="step7-reconcile-btn" type="button" class="btn btn-primary">サイトと再照合</button>
+            <button id="step7-run-apply-btn" type="button" class="btn btn-primary">夜追加を実行（自動送信）</button>
+            <button id="step7-reconcile-btn" type="button" class="btn btn-ghost">サイトと再照合</button>
             <button id="step7-goto-step8-btn" type="button" class="btn btn-ghost">⑧ 当落確認へ →</button>
           </div>
         </div>
@@ -753,7 +753,7 @@
           <div class="ledger-card-header">
             <div class="ledger-card-title">夜の操作一覧（5状態管理）</div>
             <div class="toolbar-actions">
-              <button id="step7-start-btn" type="button" class="btn btn-primary btn-sm">未送信の追加を開始</button>
+              <button id="step7-start-btn" type="button" class="btn btn-ghost btn-sm">開始記録のみ作成</button>
               <button id="step7-stop-btn" type="button" class="btn btn-danger btn-sm">停止</button>
             </div>
           </div>
@@ -1358,11 +1358,11 @@
       <div class="action-grid choice-grid">
         <button data-counts="evening" type="button" class="btn btn-ghost choice-btn">
           <span class="btn-title">夕方分のみ</span>
-          <span class="btn-note">17-19枠を更新</span>
+          <span class="btn-note">夕方（17時・19時の両時間帯）の申込数を更新</span>
         </button>
         <button data-counts="night" type="button" class="btn btn-ghost choice-btn">
           <span class="btn-title">夜の最終調整のみ</span>
-          <span class="btn-note">19-21枠を更新</span>
+          <span class="btn-note">夜（17時・19時の両時間帯）の申込数を更新</span>
         </button>
         <button data-counts="both" type="button" class="btn btn-primary choice-btn">
           <span class="btn-title">両方</span>

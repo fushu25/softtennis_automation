@@ -2211,12 +2211,13 @@ class LocalDatabase:
         next_status,
         *,
         execution_id=None,
+        expected_execution_id=None,
         application_no=None,
         last_error=None,
         skip_reason=None,
         observed_summary_json=None,
     ):
-        """期待する状態にある場合のみ原子的に状態を遷移する（二重実行防止）。"""
+        """期待する状態（および必要なら期待実行ID）にある場合のみ原子的に状態を遷移する（二重実行防止）。"""
         now = now_jst_tz_iso()
         expected = [str(s) for s in (expected_statuses or [])]
         if not expected:
@@ -2239,11 +2240,15 @@ class LocalDatabase:
         if observed_summary_json is not None:
             sets.append("observed_summary_json = ?")
             params.append(str(observed_summary_json))
+        where = f"op_uid = ? AND status IN ({placeholders})"
         params.append(str(op_uid).strip())
         params.extend(expected)
+        if expected_execution_id is not None:
+            where += " AND active_execution_id = ?"
+            params.append(str(expected_execution_id))
         with self._connect() as conn:
             cur = conn.execute(
-                f"UPDATE monthly_workflow_ops SET {', '.join(sets)} WHERE op_uid = ? AND status IN ({placeholders})",
+                f"UPDATE monthly_workflow_ops SET {', '.join(sets)} WHERE {where}",
                 params,
             )
             row = conn.execute(

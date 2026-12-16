@@ -68,12 +68,15 @@ class LotteryResultBrowser(BaseBrowser):
 
     def extract_lottery(self, user_id):
         soup = BeautifulSoup(self.driver.page_source, "html.parser")
-        if soup.find(text="該当する抽選はありません。"):
+        if soup.find(string=lambda s: s and "該当する抽選はありません。" in s):
             return [user_id, "", "", "", "", "", ""]
 
-        row_data = [user_id]
         table = soup.find("table", {"class": "table sp-block-table"})
-        trs = table.find_all("tr")[1:] if table else []
+        if not table:
+            return [user_id, "取得失敗", "", "", "", "", ""]
+
+        row_data = [user_id]
+        trs = table.find_all("tr")[1:]
 
         for tr in trs:
             tds = tr.find_all("td")

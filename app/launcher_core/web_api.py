@@ -160,6 +160,8 @@ class WebLauncherAPI:
         self.progress_text = "完了件数: 0 / 0"
         self.progress_percent = 0
         self._prepared = None
+        self._active_run_meta = None
+        self._stop_kind = None
         self.run_controller = ToolRunController(
             append_log=self.append_log,
             set_status=self.set_status,
@@ -217,7 +219,46 @@ class WebLauncherAPI:
         self._emit_running()
 
     def _on_tool_finished(self, name, filename, return_code):
-        payload = {"name": name, "filename": filename, "returnCode": return_code}
+        meta = dict(self._active_run_meta or {})
+        stop_kind = self._stop_kind
+        self._active_run_meta = None
+        self._stop_kind = None
+        if filename == "tools/抽選申し込み.py" and meta.get("workflow_strict") and meta.get("execution_id"):
+            ym = meta.get("target_ym") or self.target_ym
+            phase = meta.get("alloc_phase") or "evening"
+            exec_id = meta.get("execution_id")
+            unresolved_as = "stopped" if stop_kind == "stop" else "unknown"
+            reason = (
+                "ユーザー操作により停止"
+                if stop_kind == "stop"
+                else f"ツール終了(code={return_code})時の未確定枠を保護"
+            )
+            db = self._db()
+            if phase in {"evening", "all"}:
+                mark_evening_ops_stopped(
+                    db,
+                    ym,
+                    reason=reason,
+                    execution_id=exec_id,
+                    unresolved_as=unresolved_as,
+                )
+            if phase in {"night", "all"}:
+                mark_night_ops_stopped(
+                    db,
+                    ym,
+                    reason=reason,
+                    execution_id=exec_id,
+                    unresolved_as=unresolved_as,
+                )
+        payload = {
+            "name": name,
+            "filename": filename,
+            "returnCode": return_code,
+            "targetYm": meta.get("target_ym") or self.target_ym,
+            "allocPhase": meta.get("alloc_phase") or "all",
+            "workflowStrict": bool(meta.get("workflow_strict")),
+            "executionId": meta.get("execution_id") or "",
+        }
         self._dispatch_js(
             f"if (window.launcher.onToolFinished) window.launcher.onToolFinished({json.dumps(payload)});"
         )
@@ -267,6 +308,8 @@ class WebLauncherAPI:
             limit_scope=limit_scope,
             workflow_strict=bool(opts.get("workflow_strict", False)),
             alloc_version=str(opts.get("alloc_version") or "").strip(),
+            execution_id=str(opts.get("execution_id") or "").strip(),
+            fresh_fetch=bool(opts.get("fresh_fetch", False)),
         )
 
     def get_tools(self):
@@ -315,12 +358,6 @@ class WebLauncherAPI:
         name = self._get_tool_name(filename)
         if not name:
             return {"ok": False, "title": "エラー", "message": "ツールが見つかりません。"}
-        opts = options if isinstance(options, dict) else {}
-        if filename == "tools/アカウント期限確認.py":
-            ym = str(opts.get("target_ym") or self.target_ym or default_target_ym()).strip()
-            t_ids = [str(u).strip() for u in (opts.get("target_user_ids") or []) if str(u).strip()]
-            if t_ids:
-                self._db().clear_tool_results_for_users("limit", ym, t_ids)
         context = self._resolve_run_context(filename, counts_mode, options=options)
         if not context.get("ok"):
             return context
@@ -344,14 +381,12 @@ class WebLauncherAPI:
                 and self._prepared.get("counts_mode") == counts_mode
                 and self._prepared.get("options") == options
             ):
-                context = self._prepared.get("context")
+                context = dict(self._prepared.get("context") or {})
         self._prepared = None
         if not context:
             context = self._resolve_run_context(filename, counts_mode, options=options)
             if not context.get("ok"):
                 return context
-
-        apply_run_context_env(filename, context)
 
         script_path = resource_path(filename)
         if not script_path.exists():
@@ -361,18 +396,95 @@ class WebLauncherAPI:
                 "message": f"ファイルが見つかりません: {script_path}",
             }
 
+        tool_key = next((t.get("tool_key", "") for t in TOOL_REGISTRY if t["filename"] == filename), "")
+        started_phases = []
+        ym = context.get("target_ym") or self.target_ym
+        if context.get("storage_mode", "sqlite") == "sqlite":
+            db = self._db()
+            if filename == "tools/アカウント期限確認.py":
+                t_ids = context.get("target_user_ids") or []
+                if t_ids:
+                    db.clear_tool_results_for_users("limit", ym, t_ids)
+            if context.get("fresh_fetch") and tool_key:
+                db.clear_progress_rows(f"{tool_key}:{ym}")
+            if filename == "tools/抽選申し込み.py" and context.get("workflow_strict"):
+                db.clear_progress_rows(f"apply:{ym}")
+                phase = context.get("alloc_phase", "evening")
+                exec_id = str(context.get("execution_id") or "").strip()
+                if phase == "evening":
+                    st4 = build_step4_state(db, ym)
+                    sending_execs = {
+                        str(o.get("active_execution_id") or "").strip()
+                        for o in (st4.get("ops") or [])
+                        if o.get("status") == "sending" and str(o.get("active_execution_id") or "").strip()
+                    }
+                    if len(sending_execs) == 1:
+                        exec_id = next(iter(sending_execs))
+                    else:
+                        start_res = start_evening_submission(db, ym, resume_only=bool(st4.get("is_partial_stopped")))
+                        if not start_res.get("ok"):
+                            return {
+                                "ok": False,
+                                "title": "送信開始できません",
+                                "message": start_res.get("message") or "対象枠がありません。",
+                            }
+                        exec_id = str(start_res.get("execution_id") or "").strip()
+                        started_phases.append("evening")
+                elif phase == "night":
+                    st7 = build_step7_state(db, ym)
+                    sending_execs = {
+                        str(o.get("active_execution_id") or "").strip()
+                        for o in (st7.get("ops") or [])
+                        if o.get("op_type") != "manual_cancel"
+                        and o.get("status") == "sending"
+                        and str(o.get("active_execution_id") or "").strip()
+                    }
+                    if len(sending_execs) == 1:
+                        exec_id = next(iter(sending_execs))
+                    else:
+                        start_res = start_night_submission(db, ym)
+                        if not start_res.get("ok"):
+                            return {
+                                "ok": False,
+                                "title": "送信開始できません",
+                                "message": start_res.get("message") or "送信可能な夜追加枠がありません。",
+                            }
+                        exec_id = str(start_res.get("execution_id") or "").strip()
+                        started_phases.append("night")
+                context["execution_id"] = exec_id
+
+        apply_run_context_env(filename, context)
+        self._stop_kind = None
+        self._active_run_meta = {
+            "filename": filename,
+            "target_ym": ym,
+            "alloc_phase": context.get("alloc_phase", "all"),
+            "workflow_strict": bool(context.get("workflow_strict")),
+            "execution_id": context.get("execution_id", ""),
+        }
+
         if not self.run_controller.start(name, filename):
+            self._active_run_meta = None
+            if context.get("storage_mode", "sqlite") == "sqlite" and started_phases:
+                db = self._db()
+                exec_id = context.get("execution_id", "")
+                if "evening" in started_phases:
+                    mark_evening_ops_stopped(db, ym, reason="ツール起動競合のため中断", execution_id=exec_id, unresolved_as="stopped")
+                if "night" in started_phases:
+                    mark_night_ops_stopped(db, ym, reason="ツール起動競合のため中断", execution_id=exec_id, unresolved_as="stopped")
             return {"ok": False, "title": "実行中", "message": "既に実行中です。完了までお待ちください。"}
         return {"ok": True}
 
     def stop_current_run(self):
         if not self.run_controller.is_running:
             return {"ok": False, "message": "実行中ではありません。"}
+        self._stop_kind = "stop"
         return {"ok": self.run_controller.request_stop()}
 
     def force_stop_current_run(self):
         if not self.run_controller.is_running:
             return {"ok": False, "message": "実行中ではありません。"}
+        self._stop_kind = "force"
         return {"ok": self.run_controller.request_force_stop()}
 
     # === Plans & Calculation ===

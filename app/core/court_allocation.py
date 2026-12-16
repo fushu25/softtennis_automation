@@ -1090,17 +1090,25 @@ def commit_step3_handoff(db, target_ym=None, *, today=None):
         step3_handoff_json=json.dumps(handoff_meta, ensure_ascii=False),
     )
 
-    # 既存の④/⑤結果 (matched / unknown / skipped) を守りつつ、未着手分の evening ops を同期する
+    # 既存の④/⑤結果 (matched / applied / completed_screen / unknown / sending) を守りつつ、未着手・停止分の旧版を置換する
     existing_ops = db.list_workflow_ops(plan["id"], phase="evening")
-    by_user_pref = {(op["user_id"], int(op["pref_index"])): op for op in existing_ops}
+    protected_statuses = {"matched", "applied", "completed_screen", "unknown", "sending"}
+    by_user_pref_protected = {}
+    by_slot_protected = {}
+    for op in existing_ops:
+        if op.get("status") in protected_statuses:
+            by_user_pref_protected[(op["user_id"], int(op["pref_index"]))] = op
+            by_slot_protected[(op["user_id"], op["play_date"], int(op["slot_row"]), op["park_code"])] = op
     seen_op_uids = set()
 
     for rec in alloc_records:
         uid = rec["user_id"]
         pi = int(rec["pref_index"])
-        cur_op = by_user_pref.get((uid, pi))
-        if cur_op and cur_op["status"] in {"matched", "completed_screen", "unknown"}:
-            # 送信済み・照合済み・不明は保護し、新しい操作を重複発行しない
+        cur_op = by_user_pref_protected.get((uid, pi)) or by_slot_protected.get(
+            (uid, rec["play_date"], int(rec["slot_row"]), rec["park_code"])
+        )
+        if cur_op:
+            # 送信中・送信済み・照合済み・不明は保護し、同じ票を重複発行しない
             seen_op_uids.add(cur_op["op_uid"])
             continue
         op_uid = f"ev:{ym}:v{next_alloc_ver}:{uid}:p{pi}"
@@ -1121,11 +1129,23 @@ def commit_step3_handoff(db, target_ym=None, *, today=None):
             status="pending",
         )
 
+    supersede_from = [
+        "pending",
+        "planned",
+        "stopped",
+        "paused",
+        "retryable",
+        "failed",
+        "not_applied",
+        "unapplied",
+        "excluded",
+        "skipped",
+    ]
     for old_op in existing_ops:
-        if old_op["op_uid"] not in seen_op_uids and old_op["status"] in {"pending", "unapplied", "excluded", "skipped"}:
+        if old_op["op_uid"] not in seen_op_uids and old_op["status"] in supersede_from:
             db.transition_workflow_op_status(
                 old_op["op_uid"],
-                ["pending", "unapplied", "excluded", "skipped"],
+                supersede_from,
                 "superseded",
             )
 

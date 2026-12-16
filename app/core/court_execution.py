@@ -1,12 +1,44 @@
 """月次ステップ④（夕方申込み実行・途中停止）と⑤（申込内容確認・照合）の業務ロジック。"""
 
 import calendar
-from datetime import datetime
+from datetime import date, datetime
 import json
+import re
 
+import core.account_management as account_management
 from core.court_allocation import get_step3_state
 from core.local_db import default_target_ym, now_jst_tz_iso
 from core.planner import TIME_SLOT_LABELS
+from core.text_normalizer import TextNormalizer
+
+
+SENTINEL_FETCH_ERRORS = {"ログイン不可", "一時停止期間中", "取得失敗", "読取失敗"}
+
+
+def is_within_application_window(target_ym, *, today=None):
+    """通常の抽選申込期間（JST利用前月1日〜10日）内かを判定する。"""
+    m = re.match(r"^(\d{4})-(\d{2})$", str(target_ym or "").strip())
+    if not m:
+        return False, f"利用月の形式が不正です: {target_ym}"
+    year, month = int(m.group(1)), int(m.group(2))
+    prev_year, prev_month = (year - 1, 12) if month == 1 else (year, month - 1)
+    start_d = date(prev_year, prev_month, 1)
+    end_d = date(prev_year, prev_month, 10)
+    ref = today or account_management.today_jst()
+    if ref < start_d or ref > end_d:
+        return (
+            False,
+            f"{target_ym} の通常申込期間（{start_d.month}/{start_d.day}〜{end_d.month}/{end_d.day}）外です（本日: {ref.isoformat()}）。",
+        )
+    return True, ""
+
+
+def _ts_comparable(raw_ts):
+    s = str(raw_ts or "").strip()
+    if not s:
+        return ""
+    s = s.replace("/", "-").replace("T", " ")
+    return s[:19]
 
 
 STEP4_ACTIVE_STATUSES = {
@@ -176,13 +208,20 @@ def _ensure_evening_ops_from_step3(db, plan, target_ym, handoff):
             if str(a.get("play_date", "")).startswith(f"{target_ym}-")
         ]
 
+    protected_statuses = {"matched", "applied", "completed_screen", "unknown", "sending"}
     active_by_slot = {}
+    active_by_user_pref = {}
     for op in existing_ops:
         if op.get("status") in {"superseded", "cancelled"}:
             continue
-        active_by_slot[_op_slot_key(op)] = op
+        k = _op_slot_key(op)
+        up = (str(op.get("user_id", "")).strip(), int(op.get("pref_index", 0) or 0))
+        if k not in active_by_slot or op.get("status") in protected_statuses:
+            active_by_slot[k] = op
+        if up not in active_by_user_pref or op.get("status") in protected_statuses:
+            active_by_user_pref[up] = op
 
-    desired_keys = set()
+    desired_op_uids = set()
     for alloc in target_allocs:
         uid = str(alloc.get("user_id", "")).strip()
         pd = str(alloc.get("play_date", "")).strip()
@@ -192,10 +231,21 @@ def _ensure_evening_ops_from_step3(db, plan, target_ym, handoff):
         if not uid or not pd or sr not in (5, 6) or not pk:
             continue
         key = (uid, pd, sr, pk)
-        desired_keys.add(key)
-        if key in active_by_slot:
+        existing_prot = None
+        cand_slot = active_by_slot.get(key)
+        cand_up = active_by_user_pref.get((uid, pref))
+        if cand_slot and cand_slot.get("status") in protected_statuses:
+            existing_prot = cand_slot
+        elif cand_up and cand_up.get("status") in protected_statuses:
+            existing_prot = cand_up
+        if existing_prot is not None:
+            desired_op_uids.add(existing_prot["op_uid"])
+            continue
+        if cand_slot and int(cand_slot.get("alloc_version") or 0) == alloc_version:
+            desired_op_uids.add(cand_slot["op_uid"])
             continue
         op_uid = f"ev:{target_ym}:v{alloc_version}:{uid}:p{pref}"
+        desired_op_uids.add(op_uid)
         db.upsert_workflow_op(
             op_uid,
             plan["id"],
@@ -212,13 +262,25 @@ def _ensure_evening_ops_from_step3(db, plan, target_ym, handoff):
             status="pending",
         )
 
+    supersede_from = [
+        "pending",
+        "planned",
+        "stopped",
+        "paused",
+        "retryable",
+        "failed",
+        "not_applied",
+        "unapplied",
+        "skipped",
+        "excluded",
+    ]
     for op in existing_ops:
-        if _op_slot_key(op) in desired_keys:
+        if op["op_uid"] in desired_op_uids:
             continue
-        if op.get("status") in {"pending", "planned", "retryable", "paused", "stopped", "failed"}:
+        if op.get("status") in supersede_from:
             db.transition_workflow_op_status(
                 op["op_uid"],
-                ["pending", "planned", "retryable", "paused", "stopped", "failed"],
+                supersede_from,
                 "superseded",
             )
 
@@ -270,13 +332,20 @@ def get_step4_state(db, target_ym=None, *, today=None):
     )
     skipped_count = status_counts.get("skipped", 0) + status_counts.get("excluded", 0)
 
+    in_window, window_reason = is_within_application_window(ym, today=today)
+    month_closed = bool(str(plan.get("month_closed_at") or "").strip())
+
     blockers = []
+    if month_closed:
+        blockers.append(f"{ym} は月次締め完了済みのため申込みを開始・変更できません。")
     if not committed:
         blockers.append("Step ③で④に渡す内容がまだ確定されていません。")
     if needs_recalc:
         blockers.extend(stale_reasons)
     if not ops and committed:
         blockers.append("送信対象の夕方申込み枠が0件です。")
+    if not in_window and sendable_count > 0:
+        blockers.append(window_reason)
 
     can_start = (not blockers) and sendable_count > 0 and sending_count == 0
     is_partial_stopped = (
@@ -336,9 +405,9 @@ def start_evening_submission(db, target_ym=None, *, op_uids=None, resume_only=Fa
 
     queued_ops = []
     skipped_ops = []
-    expected_from = {"retryable", "paused", "stopped", "failed", "not_applied", "unapplied"}
-    if not resume_only:
-        expected_from |= {"pending", "planned"}
+    expected_from = {"pending", "planned", "retryable", "paused", "stopped", "failed", "not_applied", "unapplied"}
+    if resume_only:
+        expected_from = {"pending", "planned", "retryable", "paused", "stopped", "failed", "not_applied", "unapplied"}
 
     for op in st["ops"]:
         if filter_uids and op["op_uid"] not in filter_uids:
@@ -423,23 +492,57 @@ def record_evening_op_outcome(
     if outcome not in valid_outcomes:
         return {"ok": False, "message": f"不正な結果ステータスです: {outcome}"}
 
+    plan = db.get_or_create_plan(ym)
+    if plan.get("month_closed_at"):
+        return {"ok": False, "month_closed": True, "message": "この対象月は月締め済みのため更新できません。"}
+
     op = db.get_workflow_op(op_uid)
     if not op or str(op.get("target_ym", "")) != ym or op.get("phase") != "evening":
         return {"ok": False, "message": "指定された対象月・夕方操作が見つかりません。"}
 
+    req_exec = str(execution_id or "").strip()
+    active_exec = str(op.get("active_execution_id") or "").strip()
+    if req_exec and active_exec and req_exec != active_exec:
+        db.finish_op_attempt(
+            op_uid,
+            req_exec,
+            status=f"stale:{outcome}",
+            application_no=application_no,
+            detail=f"stale execution ignored (active={active_exec}): {error}".strip(),
+        )
+        return {
+            "ok": False,
+            "stale_execution": True,
+            "message": "古い実行IDからの状態更新を無視しました。",
+        }
+
     summary_json = json.dumps(observed_summary, ensure_ascii=False) if observed_summary is not None else None
-    exec_ref = str(execution_id or op.get("active_execution_id") or "").strip()
+    exec_ref = str(req_exec or active_exec).strip()
     ok_cas, updated = db.transition_workflow_op_status(
         op_uid,
         list(STEP4_ACTIVE_STATUSES),
         outcome,
         execution_id=exec_ref,
+        expected_execution_id=req_exec or None,
         application_no=application_no,
         last_error=error,
         skip_reason=error if outcome == "skipped" else None,
         observed_summary_json=summary_json,
     )
     if not ok_cas:
+        if req_exec:
+            db.finish_op_attempt(
+                op_uid,
+                req_exec,
+                status=f"stale:{outcome}",
+                application_no=application_no,
+                detail=error or "execution mismatch during status update",
+            )
+            return {
+                "ok": False,
+                "stale_execution": True,
+                "message": "実行IDの不一致により操作状態を更新できませんでした。",
+            }
         return {"ok": False, "message": "操作状態を更新できませんでした。"}
 
     if exec_ref:
@@ -459,17 +562,24 @@ def mark_evening_ops_stopped(db, target_ym, *, reason="ユーザー操作によ�
     ym = str(target_ym or default_target_ym()).strip()
     target_status = "unknown" if unresolved_as == "unknown" else "stopped"
     plan = db.get_or_create_plan(ym)
+    if plan.get("month_closed_at"):
+        return {"ok": False, "month_closed": True, "message": "この対象月は月締め済みです。", "stopped_count": 0}
     ops = db.list_workflow_ops(plan["id"], phase="evening", include_superseded=False)
+    req_exec = str(execution_id or "").strip()
     updated_count = 0
     for op in ops:
         if op.get("status") != "sending":
             continue
-        exec_ref = str(execution_id or op.get("active_execution_id") or "").strip()
+        active_exec = str(op.get("active_execution_id") or "").strip()
+        if req_exec and active_exec and req_exec != active_exec:
+            continue
+        exec_ref = str(req_exec or active_exec).strip()
         ok_cas, _ = db.transition_workflow_op_status(
             op["op_uid"],
             ["sending"],
             target_status,
             execution_id=exec_ref,
+            expected_execution_id=req_exec or None,
             last_error=reason,
         )
         if ok_cas:
@@ -494,16 +604,25 @@ def _grid_position_to_date(year, month, week_offset, col_index):
 def _normalize_observation_record(rec, target_ym, parks_by_code):
     if not isinstance(rec, dict):
         return None
+    if str(rec.get("status") or "").strip() == "SKIP":
+        return None
+    raw_pd = str(rec.get("play_date") or "").strip()
+    raw_status = str(rec.get("status_label") or rec.get("status") or "").strip()
+    raw_park = str(rec.get("park_code") or rec.get("park") or rec.get("bname") or rec.get("court") or "").strip()
+    if raw_pd in SENTINEL_FETCH_ERRORS or raw_park in SENTINEL_FETCH_ERRORS or raw_status in SENTINEL_FETCH_ERRORS:
+        return None
     sport = str(rec.get("sport") or "テニス").strip()
-    pd = str(rec.get("play_date") or "").strip()
+    pd = raw_pd
     if not pd and rec.get("week_offset") not in (None, "") and rec.get("col_index") not in (None, ""):
         try:
             year_s, mon_s = target_ym.split("-", 1)
             pd = _grid_position_to_date(int(year_s), int(mon_s), int(rec["week_offset"]), int(rec["col_index"]))
         except Exception:
             pd = ""
+    elif pd:
+        pd = TextNormalizer.resolve_date_for_target_ym(pd, target_ym) or pd
     sr = _normalize_slot_row(rec.get("slot_row") or rec.get("time_slot") or rec.get("time"))
-    pk = _normalize_park_code(rec.get("park_code") or rec.get("park") or rec.get("bname") or rec.get("court"), parks_by_code)
+    pk = _normalize_park_code(raw_park, parks_by_code)
     rec_ym = pd[:7] if len(pd) >= 7 else str(rec.get("target_ym") or "").strip()
     is_target_ym = (rec_ym == target_ym) if rec_ym else True
     is_tennis = ("テニス" in sport) or (sport == "")
@@ -559,7 +678,7 @@ def save_site_observations(db, target_ym, obs_type, user_observations, *, observ
     return {"ok": True, "target_ym": ym, "obs_type": obs_type, "saved_count": saved, "observed_at": stamp}
 
 
-def sync_tool_results_to_observations(db, target_ym, obs_type):
+def sync_tool_results_to_observations(db, target_ym, obs_type, *, force=False):
     """既存 tool_results (applied_list / elect / reserve) があれば monthly_site_observations に取り込む。"""
     ym = str(target_ym or default_target_ym()).strip()
     rows = db.list_tool_results(obs_type, ym)
@@ -567,38 +686,62 @@ def sync_tool_results_to_observations(db, target_ym, obs_type):
         return 0
     parks_by_code = db.get_parks_by_code()
     existing_obs = {o["user_id"]: o for o in db.list_site_observations(ym, obs_type)}
-    by_user = {}
+    rows_by_user = {}
     for row in rows:
         uid = str(row.get("user_id", "")).strip()
-        if not uid:
+        if uid:
+            rows_by_user.setdefault(uid, []).append(row)
+
+    by_user = {}
+    for uid, urows in rows_by_user.items():
+        existing = existing_obs.get(uid)
+        latest_row_ts = max(
+            (_ts_comparable(r.get("updated_at") or r.get("created_at") or "") for r in urows),
+            default="",
+        )
+        obs_ts = _ts_comparable((existing or {}).get("observed_at") or "")
+        if not force and existing and obs_ts and latest_row_ts and latest_row_ts < obs_ts:
             continue
-        if uid in existing_obs and _safe_json_loads(existing_obs[uid].get("raw_records_json"), []):
-            continue
+
         if obs_type == "applied_list":
+            row = urows[-1]
             c1 = str(row.get("col1", "")).strip()
-            if c1 in {"ログイン不可", "一時停止期間中"}:
-                by_user[uid] = {"fetch_status": "failed", "records": [], "error_detail": c1}
+            status_val = str(row.get("status", "")).strip()
+            if c1 in SENTINEL_FETCH_ERRORS or status_val == "SKIP":
+                by_user[uid] = {"fetch_status": "failed", "records": [], "error_detail": c1 or status_val or "SKIP"}
                 continue
             recs = []
             for base in (1, 4):
                 court = str(row.get(f"col{base}", "")).strip()
                 date_str = str(row.get(f"col{base + 1}", "")).strip()
                 time_str = str(row.get(f"col{base + 2}", "")).strip()
+                if court in SENTINEL_FETCH_ERRORS or date_str in SENTINEL_FETCH_ERRORS:
+                    by_user[uid] = {
+                        "fetch_status": "failed",
+                        "records": [],
+                        "error_detail": court if court in SENTINEL_FETCH_ERRORS else date_str,
+                    }
+                    recs = None
+                    break
                 if court or date_str:
+                    resolved_date = TextNormalizer.resolve_date_for_target_ym(date_str, ym) or date_str
                     recs.append(
                         {
                             "user_id": uid,
-                            "play_date": date_str,
+                            "play_date": resolved_date,
                             "slot_row": _normalize_slot_row(time_str),
                             "park_code": _normalize_park_code(court, parks_by_code),
                             "sport": "テニス",
                         }
                     )
-            by_user[uid] = {"fetch_status": "ok", "records": recs}
+            if recs is not None:
+                by_user[uid] = {"fetch_status": "ok", "records": recs}
         elif obs_type == "elect":
+            row = urows[-1]
             c1 = str(row.get("col1", "")).strip()
-            if c1 in {"ログイン不可", "一時停止期間中"} or str(row.get("status", "")) == "SKIP":
-                by_user[uid] = {"fetch_status": "failed", "records": [], "error_detail": c1 or "SKIP"}
+            status_val = str(row.get("status", "")).strip()
+            if c1 in SENTINEL_FETCH_ERRORS or status_val == "SKIP":
+                by_user[uid] = {"fetch_status": "failed", "records": [], "error_detail": c1 or status_val or "SKIP"}
                 continue
             recs = []
             for d_col, t_col, p_col in (("col1", "col2", "col3"), ("col4", "col5", "col6")):
@@ -606,10 +749,11 @@ def sync_tool_results_to_observations(db, target_ym, obs_type):
                 t_val = str(row.get(t_col, "")).strip()
                 p_val = str(row.get(p_col, "")).strip()
                 if d_val and p_val:
+                    resolved_date = TextNormalizer.resolve_date_for_target_ym(d_val, ym) or d_val
                     recs.append(
                         {
                             "user_id": uid,
-                            "play_date": d_val,
+                            "play_date": resolved_date,
                             "slot_row": _normalize_slot_row(t_val),
                             "park_code": _normalize_park_code(p_val, parks_by_code),
                             "sport": "テニス",
@@ -617,24 +761,32 @@ def sync_tool_results_to_observations(db, target_ym, obs_type):
                     )
             by_user[uid] = {"fetch_status": "ok", "records": recs}
         elif obs_type == "reserve":
-            c1 = str(row.get("col1", "")).strip()
-            if c1 in {"ログイン不可", "一時停止期間中"}:
-                by_user[uid] = {"fetch_status": "failed", "records": [], "error_detail": c1}
-                continue
-            entry = by_user.setdefault(uid, {"fetch_status": "ok", "records": []})
-            d_val = c1
-            t_val = str(row.get("col2", "")).strip()
-            p_val = str(row.get("col3", "")).strip()
-            if d_val and p_val:
-                entry["records"].append(
-                    {
-                        "user_id": uid,
-                        "play_date": d_val,
-                        "slot_row": _normalize_slot_row(t_val),
-                        "park_code": _normalize_park_code(p_val, parks_by_code),
-                        "sport": "テニス",
-                    }
-                )
+            failed_reason = ""
+            recs = []
+            for row in urows:
+                c1 = str(row.get("col1", "")).strip()
+                status_val = str(row.get("status", "")).strip()
+                if c1 in SENTINEL_FETCH_ERRORS or status_val == "SKIP":
+                    failed_reason = c1 or status_val or "SKIP"
+                    break
+                d_val = c1
+                t_val = str(row.get("col2", "")).strip()
+                p_val = str(row.get("col3", "")).strip()
+                if d_val and p_val:
+                    resolved_date = TextNormalizer.resolve_date_for_target_ym(d_val, ym) or d_val
+                    recs.append(
+                        {
+                            "user_id": uid,
+                            "play_date": resolved_date,
+                            "slot_row": _normalize_slot_row(t_val),
+                            "park_code": _normalize_park_code(p_val, parks_by_code),
+                            "sport": "テニス",
+                        }
+                    )
+            if failed_reason:
+                by_user[uid] = {"fetch_status": "failed", "records": [], "error_detail": failed_reason}
+            else:
+                by_user[uid] = {"fetch_status": "ok", "records": recs}
     if by_user:
         save_site_observations(db, ym, obs_type, by_user)
     return len(by_user)
@@ -690,6 +842,40 @@ def reconcile_evening_applications(db, target_ym=None):
     not_applied_count = 0
     fetch_failed_ops_count = 0
 
+    _status_rank = {
+        "matched": 0,
+        "applied": 1,
+        "completed_screen": 2,
+        "unknown": 3,
+        "sending": 4,
+        "retryable": 5,
+        "paused": 6,
+        "stopped": 7,
+        "failed": 8,
+        "not_applied": 9,
+        "unapplied": 9,
+        "planned": 10,
+        "pending": 10,
+        "skipped": 11,
+        "excluded": 11,
+    }
+    active_ops.sort(
+        key=lambda op: (
+            _status_rank.get(str(op.get("status", "")), 99),
+            int(op.get("pref_index") or 0),
+            int(op.get("id") or 0),
+        )
+    )
+
+    for ad in adopted_ops:
+        uid = str(ad.get("user_id", "")).strip()
+        for idx, rec in enumerate(valid_records_by_user.get(uid, [])):
+            if (uid, idx) in matched_record_keys:
+                continue
+            if (uid, rec["play_date"], rec["slot_row"], rec["park_code"]) == _op_slot_key(ad):
+                matched_record_keys.add((uid, idx))
+                break
+
     for op in active_ops:
         uid = str(op.get("user_id", "")).strip()
         if uid not in obs_by_user:
@@ -714,6 +900,8 @@ def reconcile_evening_applications(db, target_ym=None):
         )
         found = None
         for idx, rec in enumerate(valid_records_by_user.get(uid, [])):
+            if (uid, idx) in matched_record_keys:
+                continue
             if (uid, rec["play_date"], rec["slot_row"], rec["park_code"]) == target_key:
                 found = (idx, rec)
                 break
@@ -751,13 +939,6 @@ def reconcile_evening_applications(db, target_ym=None):
                 )
                 not_applied_count += 1
 
-    for ad in adopted_ops:
-        uid = str(ad.get("user_id", "")).strip()
-        for idx, rec in enumerate(valid_records_by_user.get(uid, [])):
-            if (uid, rec["play_date"], rec["slot_row"], rec["park_code"]) == _op_slot_key(ad):
-                matched_record_keys.add((uid, idx))
-                break
-
     next_rev = int(plan.get("evening_reconcile_version", 0) or 0) + 1
     db.update_plan(ym, evening_reconcile_version=next_rev)
 
@@ -788,6 +969,8 @@ def adopt_observed_application(
     """Step ⑤で見つかった予定外のサイト上申込みをこの月の夕方確定分に編入する。"""
     ym = str(target_ym or default_target_ym()).strip()
     plan = db.get_or_create_plan(ym)
+    if plan.get("month_closed_at"):
+        return {"ok": False, "month_closed": True, "message": "この対象月は月締め済みのため更新できません。"}
     uid = str(user_id).strip()
     pd = str(play_date).strip()
     sr = int(slot_row)
@@ -843,6 +1026,9 @@ def adopt_observed_application(
 def record_unapplied_skip(db, target_ym, op_uid, *, reason="今回は見送る"):
     """Step ⑤の未反映枠について「今回は見送る」理由を記録して次工程へ進める状態にする。"""
     ym = str(target_ym or default_target_ym()).strip()
+    plan = db.get_or_create_plan(ym)
+    if plan.get("month_closed_at"):
+        return {"ok": False, "month_closed": True, "message": "この対象月は月締め済みのため更新できません。"}
     op = db.get_workflow_op(op_uid)
     if not op or str(op.get("target_ym", "")) != ym:
         return {"ok": False, "message": "指定された操作が見つかりません。"}

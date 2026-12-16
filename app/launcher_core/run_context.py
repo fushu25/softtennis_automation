@@ -91,6 +91,8 @@ def resolve_run_context(
     limit_scope="",
     workflow_strict=False,
     alloc_version="",
+    execution_id="",
+    fresh_fetch=False,
 ):
     if running:
         return {
@@ -151,11 +153,12 @@ def resolve_run_context(
         if filename == "tools/申込数取得.py":
             plan = db.get_or_create_plan(resolved_ym)
             days = db.list_plan_days(plan["id"])
-            if not days:
+            events = db.list_plan_events(plan["id"])
+            if not days and not events:
                 return {
                     "ok": False,
                     "title": "対象日付なし",
-                    "message": f"{resolved_ym} の練習日が登録されていません。「月次計画」タブで日付を追加してください。",
+                    "message": f"{resolved_ym} の練習日が登録されていません。「② 練習日・票数」で日付を追加してください。",
                 }
             if not str(plan.get("counts_login_user_id", "")).strip() and not accounts:
                 return {
@@ -174,12 +177,54 @@ def resolve_run_context(
                 }
         elif filename == "tools/抽選申し込み.py":
             plan = db.get_or_create_plan(resolved_ym)
-            allocs = db.list_allocations(plan["id"], phase=resolved_phase)
-            if not allocs:
+            if workflow_strict:
+                from core.court_execution import get_step4_state
+                from core.court_readjustment import get_step7_state
+
+                if resolved_phase in {"all", "evening"}:
+                    st4 = get_step4_state(db, resolved_ym)
+                    if st4.get("blockers"):
+                        return {
+                            "ok": False,
+                            "title": "送信前チェック",
+                            "message": st4["blockers"][0],
+                        }
+                    s4_sum = st4.get("summary") or {}
+                    if resolved_phase == "evening" and s4_sum.get("sendable_count", 0) == 0 and s4_sum.get("sending_count", 0) == 0:
+                        return {
+                            "ok": False,
+                            "title": "送信対象なし",
+                            "message": f"{resolved_ym} の夕方申込みで送信可能な未完了枠がありません。",
+                        }
+                if resolved_phase == "night":
+                    st7 = get_step7_state(db, resolved_ym)
+                    sending_night = any(
+                        op.get("op_type") != "manual_cancel" and op.get("status") == "sending"
+                        for op in (st7.get("ops") or [])
+                    )
+                    if (st7.get("status_buckets") or {}).get("unsent", 0) == 0 and not sending_night:
+                        return {
+                            "ok": False,
+                            "title": "送信対象なし",
+                            "message": f"{resolved_ym} の⑦（夜追加）で送信可能な未送信枠がありません。",
+                        }
+            else:
+                allocs = db.list_allocations(plan["id"], phase=resolved_phase)
+                if not allocs:
+                    return {
+                        "ok": False,
+                        "title": "割り振りなし",
+                        "message": f"{resolved_ym}（{ALLOC_PHASE_LABELS[resolved_phase]}）の割り振りがありません。「自動割り振り」タブで先に割り振りを生成してください。",
+                    }
+        elif filename == "tools/当選確定.py" and workflow_strict:
+            from core.court_results import get_step9_state
+
+            st9 = get_step9_state(db, resolved_ym)
+            if (st9.get("summary") or {}).get("selected_count", 0) <= 0:
                 return {
                     "ok": False,
-                    "title": "割り振りなし",
-                    "message": f"{resolved_ym}（{ALLOC_PHASE_LABELS[resolved_phase]}）の割り振りがありません。「自動割り振り」タブで先に割り振りを生成してください。",
+                    "title": "確保枠未選択",
+                    "message": "⑨ で確保する当選枠が1件も選択されていません。先に⑨で確保枠を選択してください。",
                 }
         else:
             if not accounts:
@@ -205,6 +250,8 @@ def resolve_run_context(
         "limit_scope": str(limit_scope or "").strip(),
         "workflow_strict": bool(workflow_strict),
         "alloc_version": str(alloc_version or "").strip(),
+        "execution_id": str(execution_id or "").strip(),
+        "fresh_fetch": bool(fresh_fetch),
     }
 
 
@@ -222,6 +269,14 @@ def apply_run_context_env(filename, context):
         os.environ["LOTTERY_ALLOC_VERSION"] = str(context["alloc_version"])
     else:
         os.environ.pop("LOTTERY_ALLOC_VERSION", None)
+    if context.get("execution_id"):
+        os.environ["LOTTERY_EXECUTION_ID"] = str(context["execution_id"])
+    else:
+        os.environ.pop("LOTTERY_EXECUTION_ID", None)
+    if context.get("fresh_fetch"):
+        os.environ["LOTTERY_FRESH_FETCH"] = "1"
+    else:
+        os.environ.pop("LOTTERY_FRESH_FETCH", None)
     if filename == "tools/アカウント期限確認.py":
         t_ids = context.get("target_user_ids") or []
         if t_ids:

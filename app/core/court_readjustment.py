@@ -10,6 +10,7 @@ from core.court_execution import (
     _normalize_observation_record,
     _park_label,
     _safe_json_loads,
+    _ts_comparable,
     get_step5_state,
     sync_tool_results_to_observations,
 )
@@ -56,6 +57,15 @@ def _active_evening_ops(db, plan_id):
     return [op for op in (ev_ops + ad_ops) if op.get("status") == "matched"]
 
 
+def _unresolved_evening_ops(db, plan_id):
+    ev_ops = db.list_workflow_ops(plan_id, phase="evening", include_superseded=False)
+    return [
+        op
+        for op in ev_ops
+        if op.get("status") in {"applied", "completed_screen", "sending", "unknown"}
+    ]
+
+
 def _site_counts_map(db, plan_id):
     """plan_park_counts / plan_days から夕方・夜のサイト申込数を辞書化する。"""
     out = {}
@@ -66,9 +76,15 @@ def _site_counts_map(db, plan_id):
                 str(pc.get("park_code", "")).strip(),
                 int(pc.get("slot_row", 0) or 0),
             )
-            bucket = out.setdefault(key, {"evening": None, "night": None})
+            bucket = out.setdefault(
+                key,
+                {"evening": None, "night": None, "evening_failed": False, "night_failed": False},
+            )
             if pc.get("fetch_status") == "ok" and pc.get("total_count") is not None:
                 bucket[phase] = pc.get("total_count")
+                bucket[f"{phase}_failed"] = False
+            elif pc.get("fetch_status") and pc.get("fetch_status") != "ok":
+                bucket[f"{phase}_failed"] = True
     for dc in db.list_plan_days(plan_id):
         pd = str(dc.get("play_date", "")).strip()
         for pk, sr, col_ev, col_nt in (
@@ -80,10 +96,13 @@ def _site_counts_map(db, plan_id):
             v_ev = dc.get(col_ev)
             v_nt = dc.get(col_nt)
             if v_ev is not None or v_nt is not None:
-                bucket = out.setdefault((pd, pk, sr), {"evening": None, "night": None})
-                if bucket["evening"] is None and v_ev is not None:
+                bucket = out.setdefault(
+                    (pd, pk, sr),
+                    {"evening": None, "night": None, "evening_failed": False, "night_failed": False},
+                )
+                if bucket["evening"] is None and not bucket["evening_failed"] and v_ev is not None:
                     bucket["evening"] = v_ev
-                if bucket["night"] is None and v_nt is not None:
+                if bucket["night"] is None and not bucket["night_failed"] and v_nt is not None:
                     bucket["night"] = v_nt
     return out
 
@@ -135,12 +154,17 @@ def _compute_proposed_state(db, target_ym, *, today=None):
     }
 
     confirmed_evening = _active_evening_ops(db, plan["id"])
+    unresolved_evening = _unresolved_evening_ops(db, plan["id"])
     evening_by_uid = {}
     evening_op_by_uid = {}
     for op in confirmed_evening:
         uid = str(op.get("user_id", "")).strip()
         evening_by_uid.setdefault(uid, []).append(op)
         evening_op_by_uid[str(op["op_uid"])] = op
+    unresolved_ev_by_uid = {}
+    for op in unresolved_evening:
+        uid = str(op.get("user_id", "")).strip()
+        unresolved_ev_by_uid.setdefault(uid, []).append(op)
 
     proposals_raw = [
         p
@@ -166,7 +190,17 @@ def _compute_proposed_state(db, target_ym, *, today=None):
             if not target_uid or target_uid not in evening_op_by_uid:
                 validation_errors.append(f"取消対象の夕方申込み ({target_uid or '未指定'}) が見つかりません。")
             else:
-                cancelled_op_uids.add(target_uid)
+                src_uid = str(evening_op_by_uid[target_uid].get("user_id", "")).strip()
+                if src_uid != uid:
+                    validation_errors.append(
+                        f"提案 {prop['proposal_id']} の会員番号 ({uid}) が取消対象 ({src_uid}) と一致しません。"
+                    )
+                elif target_uid in cancelled_op_uids:
+                    validation_errors.append(
+                        f"夕方申込み ({target_uid}) に対する変更・取消提案が重複しています。"
+                    )
+                else:
+                    cancelled_op_uids.add(target_uid)
 
         if action in {"add", "modify", "move"}:
             pd = prop["play_date"]
@@ -177,7 +211,9 @@ def _compute_proposed_state(db, target_ym, *, today=None):
             else:
                 added_slots_by_uid.setdefault(uid, []).append((pd, sr, pk, prop["proposal_id"]))
 
-    candidate_ids = sorted(usable_ids | set(evening_by_uid.keys()) | set(added_slots_by_uid.keys()))
+    candidate_ids = sorted(
+        usable_ids | set(evening_by_uid.keys()) | set(unresolved_ev_by_uid.keys()) | set(added_slots_by_uid.keys())
+    )
     account_pool = []
     final_active_entries = []
 
@@ -186,27 +222,29 @@ def _compute_proposed_state(db, target_ym, *, today=None):
         kept_ev = [
             op for op in evening_by_uid.get(uid, []) if str(op["op_uid"]) not in cancelled_op_uids
         ]
+        unres_ev = unresolved_ev_by_uid.get(uid, [])
         adds = added_slots_by_uid.get(uid, [])
-        active_total = len(kept_ev) + len(adds)
+        active_total = len(kept_ev) + len(unres_ev) + len(adds)
         if active_total > 2:
             validation_errors.append(
-                f"{uid} の合計申込み数が上限2枠を超えています（現在 {active_total} 枠）。"
+                f"{uid} の合計申込み数が上限2枠を超えています（現在 {active_total} 枠 / 未確定夕方 {len(unres_ev)} 枠含む）。"
             )
 
         seen_time = {}
-        for op in kept_ev:
+        for op in kept_ev + unres_ev:
             tkey = (str(op.get("play_date", "")), int(op.get("slot_row", 0) or 0))
             seen_time.setdefault(tkey, []).append(op.get("park_code", ""))
-            final_active_entries.append(
-                {
-                    "source": "evening",
-                    "op_uid": op["op_uid"],
-                    "user_id": uid,
-                    "play_date": op["play_date"],
-                    "slot_row": int(op["slot_row"]),
-                    "park_code": op["park_code"],
-                }
-            )
+            if op in kept_ev:
+                final_active_entries.append(
+                    {
+                        "source": "evening",
+                        "op_uid": op["op_uid"],
+                        "user_id": uid,
+                        "play_date": op["play_date"],
+                        "slot_row": int(op["slot_row"]),
+                        "park_code": op["park_code"],
+                    }
+                )
         for pd, sr, pk, pid in adds:
             tkey = (pd, sr)
             if tkey in seen_time:
@@ -234,6 +272,7 @@ def _compute_proposed_state(db, target_ym, *, today=None):
                 "reserve_for_night": uid in reserved_night_ids,
                 "usable": is_usable,
                 "evening_kept_count": len(kept_ev),
+                "evening_unresolved_count": len(unres_ev),
                 "night_added_count": len(adds),
                 "total_after_change": active_total,
                 "remaining_capacity": max(0, 2 - active_total) if is_usable else 0,
@@ -304,27 +343,38 @@ def _compute_proposed_state(db, target_ym, *, today=None):
         sc = site_counts.get((pd, pk, sr), {})
         site_ev = sc.get("evening")
         site_nt = sc.get("night")
-        site_total = site_nt if site_nt is not None else site_ev
-        count_inconsistent = (site_total is not None and int(site_total) < ev_cnt)
-        needs_refetch = (site_total is None) or count_inconsistent
-
-        if not needs_refetch:
-            other_orgs = int(site_total) - ev_cnt
-            rec_info = calculate_slot_recommendation(
-                other_orgs,
-                des_courts,
-                total_courts,
-                extra_buffer=extra_buf,
-                fetch_status="ok",
-            )
-            recommended_votes = rec_info.get("recommended_votes")
-        else:
+        night_failed = bool(sc.get("night_failed"))
+        if night_failed:
+            site_total = None
+            count_inconsistent = False
+            needs_refetch = True
             other_orgs = None
             recommended_votes = None
-            if count_inconsistent:
-                count_warnings.append(
-                    f"{pd} {_park_label(parks_by_code, pk)} {TIME_SLOT_LABELS.get(sr, sr)}: サイト総数({site_total}票)が確認済み票({ev_cnt}票)より少ないため再取得が必要です（推奨0票にはしません）。"
+            count_warnings.append(
+                f"{pd} {_park_label(parks_by_code, pk)} {TIME_SLOT_LABELS.get(sr, sr)}: 夜の申込数取得が失敗しているため夕方値へ代替せず再取得が必要です。"
+            )
+        else:
+            site_total = site_nt if site_nt is not None else site_ev
+            count_inconsistent = (site_total is not None and int(site_total) < ev_cnt)
+            needs_refetch = (site_total is None) or count_inconsistent
+
+            if not needs_refetch:
+                other_orgs = int(site_total) - ev_cnt
+                rec_info = calculate_slot_recommendation(
+                    other_orgs,
+                    des_courts,
+                    total_courts,
+                    extra_buffer=extra_buf,
+                    fetch_status="ok",
                 )
+                recommended_votes = rec_info.get("recommended_votes")
+            else:
+                other_orgs = None
+                recommended_votes = None
+                if count_inconsistent:
+                    count_warnings.append(
+                        f"{pd} {_park_label(parks_by_code, pk)} {TIME_SLOT_LABELS.get(sr, sr)}: サイト総数({site_total}票)が確認済み票({ev_cnt}票)より少ないため再取得が必要です（推奨0票にはしません）。"
+                    )
 
         shortage_against_desired = max(0, des_courts - after_cnt)
         row = {
@@ -401,7 +451,7 @@ def get_step6_state(db, target_ym=None, *, today=None):
         "shortage_warnings": computed["shortage_warnings"],
         "count_warnings": computed["count_warnings"],
         "step5_warnings": step5_incomplete_warning,
-        "can_keep_without_changes": len(computed["confirmed_evening"]) > 0 or bool(final_meta),
+        "can_keep_without_changes": (len(computed["confirmed_evening"]) > 0 or bool(final_meta)) and step5_summary["unresolved_count"] == 0,
         "can_approve_changes": len(computed["proposals"]) > 0 and len(computed["validation_errors"]) == 0,
     }
 
@@ -425,6 +475,8 @@ def create_or_toggle_night_proposal(
         return {"ok": False, "message": "action_type は add / cancel / modify のいずれかを指定してください。"}
 
     plan = db.get_or_create_plan(ym)
+    if plan.get("month_closed_at"):
+        return {"ok": False, "month_closed": True, "message": "この対象月は月締め済みのため提案を作成できません。"}
     uid = str(user_id or "").strip()
     pd = str(play_date or "").strip()
     sr = int(slot_row or 0)
@@ -439,10 +491,19 @@ def create_or_toggle_night_proposal(
         if not target_uid:
             return {"ok": False, "message": "取消または変更対象の夕方申込みを指定してください。"}
         op = db.get_workflow_op(target_uid)
-        if not op or int(op.get("plan_id", 0) or 0) != int(plan["id"]) or op.get("status") != "matched":
+        if (
+            not op
+            or int(op.get("plan_id", 0) or 0) != int(plan["id"])
+            or str(op.get("target_ym", "")) != ym
+            or op.get("phase") not in {"evening", "adopted_extra"}
+            or op.get("status") != "matched"
+        ):
             return {"ok": False, "message": "対象となる夕方反映済み申込みが見つかりません。"}
+        op_uid_owner = str(op.get("user_id", "")).strip()
+        if uid and uid != op_uid_owner:
+            return {"ok": False, "message": f"会員番号 ({uid}) が取消対象の夕方申込み所有者 ({op_uid_owner}) と一致しません。"}
         if not uid:
-            uid = str(op.get("user_id", "")).strip()
+            uid = op_uid_owner
         src_pd = str(op.get("play_date", ""))
         src_sr = int(op.get("slot_row", 0) or 0)
         src_pk = str(op.get("park_code", ""))
@@ -498,6 +559,9 @@ def create_or_toggle_night_proposal(
 
 def delete_night_proposal(db, target_ym, proposal_id):
     ym = str(target_ym or default_target_ym()).strip()
+    plan = db.get_or_create_plan(ym)
+    if plan.get("month_closed_at"):
+        return {"ok": False, "month_closed": True, "message": "この対象月は月締め済みのため削除できません。"}
     db.delete_night_proposal(proposal_id)
     return {"ok": True, "state": get_step6_state(db, ym)}
 
@@ -565,6 +629,15 @@ def keep_evening_without_changes(db, target_ym):
     """Step ⑥: 変更なし（夕方分をそのまま最終確定）で Step ⑦ をスキップし Step ⑧ へ渡す。"""
     ym = str(target_ym or default_target_ym()).strip()
     plan = db.get_or_create_plan(ym)
+    if plan.get("month_closed_at"):
+        return {"ok": False, "month_closed": True, "message": "この対象月は月締め済みのため確定できません。"}
+    step5 = get_step5_state(db, ym)
+    if step5["summary"]["unresolved_count"] > 0 or not step5.get("can_proceed_to_step6"):
+        return {
+            "ok": False,
+            "message": f"Step ⑤に未照合・未解決の夕方申込みが {step5['summary']['unresolved_count']} 件残っているため「夕方通りで確定」できません。",
+            "state": get_step6_state(db, ym),
+        }
 
     for p in db.list_night_proposals(plan["id"], include_superseded=False):
         db.upsert_night_proposal(
@@ -601,6 +674,9 @@ def keep_evening_without_changes(db, target_ym):
 def approve_night_changes(db, target_ym, *, acknowledge_low_votes=False, acknowledge_shortage=False):
     """Step ⑥で組んだ夜の追加・取消・変更提案を確定し Step ⑦の実行待ち行を生成する。"""
     ym = str(target_ym or default_target_ym()).strip()
+    plan_check = db.get_or_create_plan(ym)
+    if plan_check.get("month_closed_at"):
+        return {"ok": False, "month_closed": True, "message": "この対象月は月締め済みのため確定できません。"}
     computed = _compute_proposed_state(db, ym)
     if not computed["proposals"]:
         return {"ok": False, "message": "追加・変更の提案がまだありません。変更なしで確定する場合は「夕方通りで確定」を押してください。"}
@@ -662,6 +738,7 @@ def approve_night_changes(db, target_ym, *, acknowledge_low_votes=False, acknowl
         if action in {"cancel", "modify", "move"}:
             t_uid = str(prop.get("target_op_uid", "")).strip()
             t_op = ev_by_uid.get(t_uid, {})
+            t_owner = str(t_op.get("user_id", uid)).strip()
             pk_c = str(t_op.get("park_code", ""))
             pk_info = parks_by_code.get(pk_c, {})
             cancel_uid = f"nt_cancel:{plan['id']}:{pid}:v{next_ver}"
@@ -673,7 +750,7 @@ def approve_night_changes(db, target_ym, *, acknowledge_low_votes=False, acknowl
                 alloc_version=next_ver,
                 change_proposal_id=pid,
                 depends_on_op_uid=t_uid,
-                user_id=uid,
+                user_id=t_owner,
                 pref_index=int(t_op.get("pref_index", 0) or 0),
                 play_date=str(t_op.get("play_date", "")),
                 slot_row=int(t_op.get("slot_row", 0) or 0),
@@ -884,6 +961,9 @@ def get_step7_state(db, target_ym=None):
 def start_night_submission(db, target_ym, *, op_uids=None):
     """Step ⑦の自動追加分（manual_required/unknown/反映済み/見送り を除く）をCAS付きで送信開始する。"""
     ym = str(target_ym or default_target_ym()).strip()
+    plan = db.get_or_create_plan(ym)
+    if plan.get("month_closed_at"):
+        return {"ok": False, "month_closed": True, "message": "この対象月は月締め済みのため送信開始できません。", "execution_id": "", "queued_ops": []}
     st = get_step7_state(db, ym)
     filter_uids = {str(u).strip() for u in (op_uids or []) if str(u).strip()}
     execution_id = f"ntrun-{ym}-{datetime.now().strftime('%Y%m%d%H%M%S%f')}"
@@ -959,6 +1039,9 @@ def record_night_op_outcome(
 ):
     """Step ⑦の送信結果（applied / retryable / stopped / unknown / skipped / manual_done）を記録する。"""
     ym = str(target_ym or default_target_ym()).strip()
+    plan = db.get_or_create_plan(ym)
+    if plan.get("month_closed_at"):
+        return {"ok": False, "month_closed": True, "message": "この対象月は月締め済みのため更新できません。"}
     valid = {"applied", "completed_screen", "retryable", "paused", "stopped", "unknown", "failed", "skipped", "manual_done"}
     if outcome not in valid:
         return {"ok": False, "message": f"不正な結果ステータスです: {outcome}"}
@@ -966,18 +1049,34 @@ def record_night_op_outcome(
     if not op or str(op.get("target_ym", "")) != ym or op.get("phase") not in {"night", "night_cancel"}:
         return {"ok": False, "message": "Step ⑦の操作が見つかりません。"}
 
+    req_exec = str(execution_id or "").strip()
+    active_exec = str(op.get("active_execution_id") or "").strip()
+    if req_exec and active_exec and req_exec != active_exec:
+        db.finish_op_attempt(
+            op_uid,
+            req_exec,
+            status=f"stale:{outcome}",
+            application_no=application_no,
+            detail=f"stale night execution ignored (active={active_exec}): {error}".strip(),
+        )
+        return {"ok": False, "stale_execution": True, "message": "古い実行IDからの更新を無視しました。"}
+
     allowed = list(STEP4_ACTIVE_STATUSES | {"manual_required", "manual_done"})
-    exec_ref = str(execution_id or op.get("active_execution_id") or "").strip()
+    exec_ref = str(req_exec or active_exec).strip()
     ok_cas, updated = db.transition_workflow_op_status(
         op_uid,
         allowed,
         outcome,
         execution_id=exec_ref,
+        expected_execution_id=req_exec or None,
         application_no=application_no,
         last_error=error,
         skip_reason=error if outcome == "skipped" else None,
     )
     if not ok_cas:
+        if req_exec:
+            db.finish_op_attempt(op_uid, req_exec, status=f"stale:{outcome}", application_no=application_no, detail=error)
+            return {"ok": False, "stale_execution": True, "message": "実行ID不一致のため状態更新を無視しました。"}
         return {"ok": False, "message": "状態更新に失敗しました。"}
 
     if exec_ref:
@@ -991,15 +1090,28 @@ def mark_night_manual_done(db, target_ym, op_uid, *, note="サイト上で手動
     return record_night_op_outcome(db, target_ym, op_uid, outcome="manual_done", error=note)
 
 
-def mark_night_ops_stopped(db, target_ym, *, reason="ユーザー操作により停止", unresolved_as="stopped"):
+def mark_night_ops_stopped(db, target_ym, *, reason="ユーザー操作により停止", unresolved_as="stopped", execution_id=""):
     ym = str(target_ym or default_target_ym()).strip()
-    target_status = "unknown" if unresolved_as == "unknown" else "stopped"
     plan = db.get_or_create_plan(ym)
+    if plan.get("month_closed_at"):
+        return {"ok": False, "month_closed": True, "message": "この対象月は月締め済みです。", "stopped_count": 0}
+    target_status = "unknown" if unresolved_as == "unknown" else "stopped"
+    req_exec = str(execution_id or "").strip()
     count = 0
     for op in db.list_workflow_ops(plan["id"], phase="night", include_superseded=False):
         if op.get("status") != "sending":
             continue
-        ok_cas, _ = db.transition_workflow_op_status(op["op_uid"], ["sending"], target_status, last_error=reason)
+        active_exec = str(op.get("active_execution_id") or "").strip()
+        if req_exec and active_exec and req_exec != active_exec:
+            continue
+        ok_cas, _ = db.transition_workflow_op_status(
+            op["op_uid"],
+            ["sending"],
+            target_status,
+            execution_id=str(req_exec or active_exec).strip(),
+            expected_execution_id=req_exec or None,
+            last_error=reason,
+        )
         if ok_cas:
             count += 1
     return {"ok": True, "stopped_count": count, "state": get_step7_state(db, ym)}
@@ -1008,8 +1120,10 @@ def mark_night_ops_stopped(db, target_ym, *, reason="ユーザー操作により
 def reconcile_night_changes(db, target_ym=None):
     """Step ⑦: 夜の追加分と手動取消分をサイトの申込み内容確認結果と照合する。"""
     ym = str(target_ym or default_target_ym()).strip()
-    sync_tool_results_to_observations(db, ym, "applied_list")
     plan = db.get_or_create_plan(ym)
+    if plan.get("month_closed_at"):
+        return {"ok": False, "month_closed": True, "message": "この対象月は月締め済みのため再照合できません。", "state": get_step7_state(db, ym)}
+    sync_tool_results_to_observations(db, ym, "applied_list")
     parks_by_code = db.get_parks_by_code()
     obs_by_user = {str(o["user_id"]).strip(): o for o in db.list_site_observations(ym, "applied_list")}
 
@@ -1037,6 +1151,12 @@ def reconcile_night_changes(db, target_ym=None):
                 phase=op["phase"],
                 last_error=f"サイト確認の取得失敗: {obs.get('error_detail') or '通信エラー'}",
             )
+            continue
+
+        obs_ts = _ts_comparable(obs.get("observed_at") or "")
+        op_ts = _ts_comparable(op.get("created_at") or "")
+        if obs_ts and op_ts and obs_ts < op_ts:
+            # 夜間提案・操作の作成前に取得された古い申込み確認結果では取消完了・追加完了を判定しない
             continue
 
         valid_recs = []

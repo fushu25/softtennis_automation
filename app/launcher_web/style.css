@@ -1451,12 +1451,11 @@ label {
 .stepper-bar {
   display: flex;
   align-items: center;
-  gap: 14px;
-  overflow-x: auto;
+  gap: 6px 12px;
+  overflow-x: visible;
   max-width: 100%;
   flex: 1 1 560px;
-  flex-wrap: nowrap;
-  scrollbar-width: thin;
+  flex-wrap: wrap;
 }
 
 .step-dot {
