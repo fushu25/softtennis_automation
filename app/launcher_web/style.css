@@ -444,11 +444,21 @@ body {
 
 .cell-num {
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+.step1-days-sub {
+  white-space: nowrap;
 }
 
 .cell-mono {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .cell-wrap {
@@ -925,6 +935,12 @@ label {
   opacity: 0.5;
 }
 
+.btn-active-neutral {
+  background: var(--bg-selected);
+  border-color: var(--brand);
+  color: var(--text-primary);
+}
+
 .btn-danger {
   background: var(--bg-surface);
   border-color: var(--danger-border);
@@ -1051,6 +1067,11 @@ label {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.run-settings-stack .row label {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .tool-list {
@@ -1250,12 +1271,39 @@ label {
   font-size: var(--text-sm);
 }
 
-/* Settings Split */
+/* Settings Split (vertical stack so wide maintenance table never clips horizontally) */
 .settings-split {
   display: grid;
-  grid-template-columns: minmax(360px, 440px) minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: 1fr;
+  gap: 18px;
   align-items: start;
+}
+
+.settings-side-card .compact-settings {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 20px;
+}
+
+.step6-date-slot-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.step6-date-slot-row > select:first-child {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.step6-date-slot-row > select:last-child {
+  width: auto;
+  flex-shrink: 0;
+}
+
+#step11-closure-note {
+  min-width: 280px;
+  flex: 1 1 280px;
 }
 
 .settings-side-card {
@@ -1344,10 +1392,57 @@ label {
   box-shadow: var(--shadow-md);
 }
 
+.modal h2,
 .modal h3 {
-  margin: 0 0 10px;
+  margin: 0;
   font-size: var(--text-lg);
   color: var(--text-primary);
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.modal-close-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.modal-close-x:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.modal-close-x:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .modal p {
@@ -1443,19 +1538,30 @@ label {
 
 /* 11-Step Stepper, Resume Banner & Steps 3-11 Workflow UI */
 .monthly-nav-row {
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
 }
 
 .stepper-bar {
   display: flex;
   align-items: center;
-  gap: 6px 12px;
-  overflow-x: visible;
+  justify-content: space-between;
+  gap: 2px 8px;
+  overflow-x: auto;
   max-width: 100%;
-  flex: 1 1 560px;
-  flex-wrap: wrap;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  scrollbar-width: thin;
+}
+
+.stepper-bar .subtab-btn {
+  font-size: 12.5px;
+  gap: 5px;
+  padding: 6px 2px 8px;
 }
 
 .step-dot {
@@ -1484,10 +1590,15 @@ label {
 }
 
 .month-nav-tools {
-  display: inline-flex;
+  order: -1;
+  width: 100%;
+  display: flex;
   align-items: center;
-  gap: 14px;
-  margin-left: auto;
+  justify-content: space-between;
+  gap: 12px;
+  margin-left: 0;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
   flex-wrap: wrap;
 }
 
@@ -1513,6 +1624,11 @@ label {
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
+}
+
+#resume-cta-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .resume-banner-left {
@@ -1591,7 +1707,7 @@ label {
 /* Steps 4-11 KPI Strip & Selection Cards */
 .kpi-strip {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
   gap: 10px;
 }
 
@@ -1673,8 +1789,14 @@ label {
   .inline-form-grid-4,
   .split-alloc,
   .settings-split,
-  .step3-edit-grid,
-  .grid {
+  .step3-edit-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 920px) {
+  .grid,
+  .settings-side-card .compact-settings {
     grid-template-columns: 1fr;
   }
 }

@@ -44,6 +44,7 @@ const state = {
   renewalData: null,
   writebackData: null,
   updateInfo: null,
+  lastFocusedBeforeModal: null,
 };
 
 const qs = (id) => document.getElementById(id);
@@ -84,9 +85,20 @@ function formatYmLabel(ym) {
 }
 
 function formatShortTimestamp(ts) {
-  const m = /^\d{4}\/(\d{2}\/\d{2})\s+(\d{2}:\d{2})/.exec(String(ts || '').trim());
-  if (m) return `${m[1]} ${m[2]}`;
-  return String(ts || '').trim();
+  const s = String(ts || '').trim();
+  if (!s) return '';
+  let m = /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})[T\s](\d{2}:\d{2})/.exec(s);
+  if (m) return `${m[1]}/${Number(m[2])}/${Number(m[3])} ${m[4]}`;
+  m = /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})$/.exec(s);
+  if (m) return `${m[1]}/${Number(m[2])}/${Number(m[3])}`;
+  return s;
+}
+
+function formatDateSlash(raw) {
+  const s = String(raw || '').trim();
+  const m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(s);
+  if (!m) return s;
+  return `${m[1]}/${String(Number(m[2])).padStart(2, '0')}/${String(Number(m[3])).padStart(2, '0')}`;
 }
 
 function formatShortDate(raw) {
@@ -95,20 +107,82 @@ function formatShortDate(raw) {
   return `${Number(m[2])}/${Number(m[3])}`;
 }
 
-function showModal(id) {
+function formatParkName(name) {
+  const s = String(name || '').trim();
+  if (s === '光') return '光が丘';
+  return s;
+}
+
+function slotRowLabel(sr) {
+  const n = Number(sr || 0);
+  if (n === 5) return '17:00-19:00';
+  if (n === 6) return '19:00-21:00';
+  return '';
+}
+
+function setButtonPrimary(btn, isPrimary) {
+  if (!btn) return;
+  btn.classList.toggle('btn-primary', Boolean(isPrimary));
+  btn.classList.toggle('btn-ghost', !isPrimary);
+}
+
+const modalCancelHandlers = new Map();
+
+function showModal(id, cancelHandler = null) {
   qsa('.modal-backdrop').forEach((el) => el.classList.remove('is-top'));
   const modal = qs(id);
   if (!modal) return;
+  if (!state.lastFocusedBeforeModal && document.activeElement instanceof HTMLElement) {
+    state.lastFocusedBeforeModal = document.activeElement;
+  }
+  if (cancelHandler) {
+    modalCancelHandlers.set(id, cancelHandler);
+  } else {
+    modalCancelHandlers.delete(id);
+  }
   modal.classList.add('is-top');
   modal.classList.remove('hidden');
+  const firstFocus = modal.querySelector('input:not([disabled]), select:not([disabled]), button:not([disabled]):not(.modal-close-x), .modal-close-x');
+  if (firstFocus instanceof HTMLElement) {
+    setTimeout(() => firstFocus.focus(), 0);
+  }
 }
 
-function hideModal(id) {
+function hideModal(id, { invokeCancel = false } = {}) {
   const modal = qs(id);
   if (!modal) return;
   modal.classList.add('hidden');
   modal.classList.remove('is-top');
+  const cancelFn = modalCancelHandlers.get(id);
+  modalCancelHandlers.delete(id);
+  if (invokeCancel && typeof cancelFn === 'function') {
+    cancelFn();
+  }
+  const hasVisibleModal = Boolean(document.querySelector('.modal-backdrop:not(.hidden)'));
+  if (!hasVisibleModal && state.lastFocusedBeforeModal) {
+    const opener = state.lastFocusedBeforeModal;
+    state.lastFocusedBeforeModal = null;
+    if (opener instanceof HTMLElement && opener.isConnected) {
+      opener.focus();
+    }
+  }
 }
+
+const RETURN_TAB_LABELS = {
+  step1: '①へ戻る',
+  plan: '②へ戻る',
+  alloc: '③へ戻る',
+  step4: '④へ戻る',
+  step5: '⑤へ戻る',
+  step6: '⑥へ戻る',
+  step7: '⑦へ戻る',
+  step8: '⑧へ戻る',
+  step9: '⑨へ戻る',
+  step10: '⑩へ戻る',
+  step11: '⑪へ戻る',
+  run: '実行・ログへ戻る',
+  results: '結果一覧へ戻る',
+};
 
 function renderReturnBanner() {
   const banner = qs('acc-return-banner');
@@ -120,7 +194,7 @@ function renderReturnBanner() {
     return;
   }
   const ymLabel = formatYmLabel(state.returnTarget.targetYm || state.targetYm);
-  const stepName = state.returnTarget.tab === 'plan' ? '②へ戻る' : '①へ戻る';
+  const stepName = RETURN_TAB_LABELS[state.returnTarget.tab] || '①へ戻る';
   btn.textContent = `← ${ymLabel} ${stepName}`;
   textEl.textContent = '作業中の利用月へそのまま戻れます（入力や確認内容は保持されています）。';
   banner.classList.remove('hidden');
@@ -151,6 +225,13 @@ function switchWorkspace(wsName, { fromMonthly = false, returnTab = null, accTab
   if (wsName === 'accounts') {
     switchAccountTab(accTab || state.activeAccTab || 'roster');
   } else if (wsName === 'settings') {
+    const pwInput = qs('setting-password-input');
+    const pwBtn = qs('toggle-password-visibility-btn');
+    if (pwInput) pwInput.type = 'password';
+    if (pwBtn) {
+      pwBtn.textContent = '表示';
+      pwBtn.setAttribute('aria-pressed', 'false');
+    }
     loadAccounts();
     loadSettingsForm();
   } else {
@@ -216,6 +297,7 @@ function switchTab(tabName) {
   else if (tabName === 'step10') loadStep10();
   else if (tabName === 'step11') loadStep11();
   else if (tabName === 'results') loadResults();
+  syncResumeBannerCta();
   loadMonthlyResumeSummary();
 }
 
@@ -390,14 +472,17 @@ window.launcher = {
 async function showAlert(title, message) {
   qs('alert-title').textContent = title;
   qs('alert-message').textContent = message;
-  showModal('alert-modal');
   return new Promise((resolve) => {
     const ok = qs('alert-ok');
-    ok.onclick = () => {
-      hideModal('alert-modal');
+    const finish = () => {
       ok.onclick = null;
       resolve();
     };
+    ok.onclick = () => {
+      hideModal('alert-modal');
+      finish();
+    };
+    showModal('alert-modal', finish);
   });
 }
 
@@ -415,23 +500,27 @@ async function showConfirm(title, summary, intro) {
       list.appendChild(li);
     });
   }
-  showModal('confirm-modal');
   return new Promise((resolve) => {
     const ok = qs('confirm-ok');
     const cancel = qs('confirm-cancel');
     const cleanup = () => {
-      hideModal('confirm-modal');
       ok.onclick = null;
       cancel.onclick = null;
     };
     ok.onclick = () => {
+      hideModal('confirm-modal');
       cleanup();
       resolve(true);
     };
     cancel.onclick = () => {
+      hideModal('confirm-modal');
       cleanup();
       resolve(false);
     };
+    showModal('confirm-modal', () => {
+      cleanup();
+      resolve(false);
+    });
   });
 }
 
@@ -468,16 +557,22 @@ function showDetailModal(title, rows, actions = []) {
 }
 
 async function showCounts() {
-  showModal('counts-modal');
   return new Promise((resolve) => {
     const buttons = qsa('#counts-modal [data-counts]');
+    const cleanup = () => {
+      buttons.forEach((btn) => btn.removeEventListener('click', handler));
+    };
     const handler = (event) => {
       const choice = event.currentTarget.dataset.counts;
-      buttons.forEach((btn) => btn.removeEventListener('click', handler));
+      cleanup();
       hideModal('counts-modal');
       resolve(choice === 'cancel' ? null : choice);
     };
     buttons.forEach((btn) => btn.addEventListener('click', handler));
+    showModal('counts-modal', () => {
+      cleanup();
+      resolve(null);
+    });
   });
 }
 
@@ -547,7 +642,12 @@ function renderStep1(data) {
 
   const summaryTitle = qs('step1-checked-summary');
   if (summaryTitle) {
-    summaryTitle.textContent = `確認済み ${c.checked || 0} / ${c.total_roster || 0}人`;
+    const manualExclTotal = rows.filter((r) => Boolean(r.manual_excluded)).length;
+    const unverifiedTotal = c.unverified || 0;
+    const verifiedOnly = Math.max(0, (c.checked || 0) - manualExclTotal);
+    summaryTitle.textContent = manualExclTotal > 0 && unverifiedTotal === 0
+      ? `確認済み ${verifiedOnly} / ${c.total_roster || 0}人（手動除外 ${manualExclTotal}人）`
+      : `確認済み ${c.checked || 0} / ${c.total_roster || 0}人`;
   }
 
   const wbBtn = qs('step1-go-writeback-btn');
@@ -774,7 +874,7 @@ function renderStep1Rows() {
         </td>
         <td>${stateBadge(r.check_state)}</td>
         <td>
-          <div class="cell-num">${escapeHtml(expText)} ${expSub ? `<span class="muted-text">${escapeHtml(expSub)}</span>` : ''}</div>
+          <div class="cell-num">${escapeHtml(formatDateSlash(expText))} ${expSub ? `<span class="muted-text step1-days-sub">${escapeHtml(expSub)}</span>` : ''}</div>
           ${penLine}
         </td>
         <td class="cell-wrap">
@@ -783,7 +883,7 @@ function renderStep1Rows() {
         </td>
         <td>
           <label class="row-left">
-            <input type="checkbox" class="step1-reserve-check" ${r.reserve_for_night ? 'checked' : ''} />
+            <input type="checkbox" class="step1-reserve-check" ${r.reserve_for_night ? 'checked' : ''} ${r.check_state !== 'available' ? 'disabled title="利用可能な名義のみ夜温存を設定できます"' : ''} />
             <span>温存</span>
           </label>
         </td>
@@ -920,7 +1020,7 @@ function renderRosterAccounts() {
   if (!filtered.length) {
     const emptyMsg =
       accounts.length === 0
-        ? 'まだ名簿が読み込まれていません。右上の「名簿を読み込む」から固定タブを取り込んでください。'
+        ? 'まだ名簿が読み込まれていません。上の「名簿を同期」から固定タブを取り込んでください。'
         : '条件に一致するアカウントがありません。';
     tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--text-secondary);padding:24px;">${emptyMsg}</td></tr>`;
     updateRosterSelectedUi();
@@ -1089,7 +1189,7 @@ function renderRenewals(data) {
                   ${nameNotes.join('')}
                 </td>
                 <td>
-                  <div class="cell-num">${escapeHtml(m.expiry_date)}</div>
+                  <div class="cell-num">${escapeHtml(formatDateSlash(m.expiry_date))}</div>
                   <div class="${expSubCls} cell-num">${escapeHtml(expSub)}</div>
                 </td>
                 <td>${reqBadgeHtml}</td>
@@ -1156,8 +1256,8 @@ function renderRenewals(data) {
                 ['紹介者', escapeHtml(memberObj.referrer || '未登録')],
                 ['有効期限', `${escapeHtml(memberObj.expiry_date)}（${escapeHtml(memberObj.category_label)}）`],
                 ['ペナルティ', escapeHtml(memberObj.penalty_status || 'なし')],
-                ['依頼状況', memberObj.request_status === 'requested' ? `依頼済み（${escapeHtml(memberObj.requested_at || '-')}）` : '未依頼'],
-                ['最終確認', escapeHtml(memberObj.last_checked_at || '未確認')],
+                ['依頼状況', memberObj.request_status === 'requested' ? `依頼済み（${escapeHtml(formatShortTimestamp(memberObj.requested_at) || '-')}）` : '未依頼'],
+                ['最終確認', escapeHtml(formatShortTimestamp(memberObj.last_checked_at) || '未確認')],
               ],
               [
                 {
@@ -1188,7 +1288,7 @@ function renderRenewals(data) {
             <td class="cell-mono">${escapeHtml(u.user_id)}</td>
             <td>${escapeHtml(u.referrer || '未登録')}</td>
             <td>${u.penalty_status ? `<span class="ds-badge ds-badge-danger">${escapeHtml(u.penalty_status)}</span>` : 'なし'}</td>
-            <td class="cell-num">${escapeHtml(u.last_checked_at || '未確認')}</td>
+            <td class="cell-num">${escapeHtml(formatShortTimestamp(u.last_checked_at) || '未確認')}</td>
             <td><button type="button" class="btn btn-ghost btn-sm unk-recheck-btn">再確認</button></td>
           </tr>`
         )
@@ -1415,7 +1515,7 @@ function renderStep2(data) {
     if (!events.length) {
       eventsContainer.innerHTML = `
         <div class="ledger-card card-pad" style="text-align:center;color:var(--text-secondary);">
-          練習日がまだありません。右上の「水・金を一括追加」または「+ 他の練習日を追加」から登録してください。
+          練習日がまだありません。上の「水・金を一括追加」または「+ 他の練習日を追加」から登録してください。
         </div>`;
     } else {
       const parks = data.parks || [];
@@ -1731,6 +1831,15 @@ function updateAddDateNotice() {
     state.step2FormMode === 'edit'
       ? existing.filter((x) => Number(x.event_id) !== Number(state.step2EditingEventId))
       : existing;
+  if (state.step2FormMode === 'edit') {
+    if (!filtered.length) {
+      noticeEl.textContent = 'この日の予定を編集しています（他の公園の予定はありません）。';
+    } else {
+      const names = filtered.map((x) => x.park_name).join('・');
+      noticeEl.textContent = `同日に ${names} の予定もあります（このまま編集して保存できます）。`;
+    }
+    return;
+  }
   if (!filtered.length) {
     noticeEl.textContent = 'この日の登録済み予定はまだありません。';
   } else {
@@ -1828,6 +1937,20 @@ const STEP_NUM_TO_TAB = {
   11: 'step11',
 };
 
+function syncResumeBannerCta() {
+  const ctaBtn = qs('resume-cta-btn');
+  if (!ctaBtn) return;
+  if (!state.resumeSummary) {
+    ctaBtn.disabled = true;
+    return;
+  }
+  ctaBtn.disabled = false;
+  const targetTab = STEP_NUM_TO_TAB[state.resumeSummary.current_step] || 'step1';
+  ctaBtn.dataset.gotoTab = targetTab;
+  const alreadyOnTarget = state.activeWorkspace === 'monthly' && state.activeTab === targetTab;
+  ctaBtn.classList.toggle('hidden', alreadyOnTarget);
+}
+
 function renderMonthlyResumeSummary(summary) {
   state.resumeSummary = summary;
   const badgeEl = qs('resume-badge');
@@ -1848,6 +1971,7 @@ function renderMonthlyResumeSummary(summary) {
     確認待ち: 'ds-badge-info',
     割り振り: 'ds-badge-info',
     次の工程: 'ds-badge-info',
+    締め確認: 'ds-badge-info',
     確認中: 'ds-badge-neutral',
   };
   if (badgeEl) {
@@ -1855,11 +1979,11 @@ function renderMonthlyResumeSummary(summary) {
     badgeEl.className = `ds-badge ${badgeClsMap[summary.status_badge] || 'ds-badge-neutral'}`;
   }
   if (headEl) headEl.textContent = summary.headline || '';
-  if (metaEl) metaEl.textContent = `${formatYmLabel(summary.target_ym || state.targetYm)} ／ 日本時間 ${summary.today_jst || ''}`;
+  if (metaEl) metaEl.textContent = `${formatYmLabel(summary.target_ym || state.targetYm)} ／ 日本時間 ${formatDateSlash(summary.today_jst || '')}`;
   if (ctaBtn) {
     ctaBtn.textContent = summary.cta_label || '開く';
-    ctaBtn.dataset.gotoTab = STEP_NUM_TO_TAB[summary.current_step] || 'step1';
   }
+  syncResumeBannerCta();
   const stMap = summary.step_statuses || {};
   Object.keys(stMap).forEach((k) => {
     const dot = document.querySelector(`[data-step-dot="${k}"]`);
@@ -1904,6 +2028,8 @@ function renderStep3Preview() {
   if (sumEl) {
     sumEl.textContent = `変更 ${diffs.length} 件 ／ 割当見込み ${assignedTotal} 票（不足 ${shortageTotal} 票）`;
   }
+  const applyPvBtn = qs('step3-preview-apply-btn');
+  if (applyPvBtn) applyPvBtn.disabled = diffs.length === 0;
   if (!diffs.length) {
     tbody.innerHTML = '<tr><td colspan="4" class="muted-text" style="text-align:center;padding:14px;">現在の割り振りからの差分はありません。</td></tr>';
   } else {
@@ -1933,6 +2059,10 @@ async function openStep3EditPanel(ticket) {
     return;
   }
   qs('step3-edit-title').textContent = `${ticket.display_name || ticket.owner_name || ticket.user_id}（第${ticket.pref_index}希望）`;
+  const subEdit = qs('step3-edit-sub');
+  if (subEdit) {
+    subEdit.textContent = `現在の割り振り: ${formatShortDate(ticket.play_date)} ${ticket.slot_label || slotRowLabel(ticket.slot_row)} ${formatParkName(ticket.park_name)}`;
+  }
   const moveSlotSel = qs('step3-move-slot-select');
   if (moveSlotSel) {
     const slots = optsRes.empty_slot_targets || optsRes.move_slots || [];
@@ -2048,7 +2178,9 @@ function renderStep3(data) {
   if (slotsBody) {
     const sRows = data.slot_rows || [];
     if (!sRows.length) {
-      slotsBody.innerHTML = '<tr><td colspan="4" class="muted-text" style="text-align:center;padding:24px;">②で割り振り対象の計画票数を入力してください。</td></tr>';
+      slotsBody.innerHTML = '<tr><td colspan="4" class="muted-text" style="text-align:center;padding:24px;"><div>②で割り振り対象の計画票数を入力してください。</div><div style="margin-top:10px;"><button type="button" class="btn btn-ghost btn-sm" id="step3-empty-goto-plan-btn">② 計画へ戻る</button></div></td></tr>';
+      const backBtn = qs('step3-empty-goto-plan-btn');
+      if (backBtn) backBtn.addEventListener('click', () => switchTab('plan'));
     } else {
       const selUid = state.step3EditingTicket ? `${state.step3EditingTicket.user_id}|${state.step3EditingTicket.pref_index}` : '';
       slotsBody.innerHTML = sRows
@@ -2162,17 +2294,34 @@ function renderStep4(data) {
     }
   }
   const startBtn = qs('step4-start-btn');
+  const runBtn = qs('step4-run-tool-btn');
+  const stopBtn = qs('step4-stop-btn');
+  const goto5Btn = qs('step4-goto-step5-btn');
+  const hasSendable = Boolean(data.can_start_submission);
+  const isSending = (s.sending_count || 0) > 0;
   if (startBtn) {
-    startBtn.disabled = !data.can_start_submission;
-    startBtn.textContent = data.is_partial_stopped ? '未送信・残り分を再開' : '夕方申込みを開始';
+    startBtn.disabled = !hasSendable;
+    startBtn.textContent = data.is_partial_stopped ? '残り分の開始記録を作成' : '開始記録のみ作成';
   }
-  if (qs('step4-goto-step5-btn')) qs('step4-goto-step5-btn').disabled = !data.can_go_step5;
+  if (runBtn) {
+    runBtn.disabled = !hasSendable && !isSending;
+    setButtonPrimary(runBtn, !(data.can_go_step5 && !hasSendable && !isSending));
+  }
+  if (stopBtn) {
+    stopBtn.disabled = !isSending;
+  }
+  if (goto5Btn) {
+    goto5Btn.disabled = !data.can_go_step5;
+    setButtonPrimary(goto5Btn, Boolean(data.can_go_step5 && !hasSendable && !isSending));
+  }
 
   const tbody = qs('step4-ops-tbody');
   if (!tbody) return;
   const ops = data.ops || [];
   if (!ops.length) {
-    tbody.innerHTML = '<tr><td colspan="6" class="muted-text" style="text-align:center;padding:20px;">Step ③で「④に渡す内容を確定」を押すと対象一覧が生成されます。</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" class="muted-text" style="text-align:center;padding:20px;"><div>Step ③で「④に渡す内容を確定」を押すと対象一覧が生成されます。</div><div style="margin-top:10px;"><button type="button" class="btn btn-ghost btn-sm" id="step4-empty-goto-step3-btn">③ 割り振りへ進む</button></div></td></tr>';
+    const goBtn = qs('step4-empty-goto-step3-btn');
+    if (goBtn) goBtn.addEventListener('click', () => switchTab('alloc'));
     return;
   }
   const stBadge = {
@@ -2193,7 +2342,7 @@ function renderStep4(data) {
       const [cls, lbl] = stBadge[op.status] || ['ds-badge-neutral', op.status];
       return `<tr data-op-uid="${escapeHtml(op.op_uid)}">
         <td><div class="cell-primary">${escapeHtml(op.owner_name || op.user_id)}</div><div class="cell-subline cell-mono">${escapeHtml(op.user_id)}</div></td>
-        <td>${escapeHtml(formatShortDate(op.play_date))} ${escapeHtml(op.slot_label)}<div class="cell-subline">${escapeHtml(op.park_name)}</div></td>
+        <td><span class="nowrap">${escapeHtml(formatShortDate(op.play_date))} ${escapeHtml(op.slot_label)}</span><div class="cell-subline">${escapeHtml(formatParkName(op.park_name))}</div></td>
         <td class="cell-num">第${op.pref_index}</td>
         <td><span class="ds-badge ${cls}">${escapeHtml(lbl)}</span>${op.last_error ? `<div class="cell-subline">${escapeHtml(op.last_error)}</div>` : ''}</td>
         <td class="cell-num">${op.attempt_count || 0}</td>
@@ -2232,6 +2381,9 @@ async function loadStep4() {
 function renderStep5(data) {
   state.step5Data = data;
   const s = data.summary || {};
+  const canStep6 = Boolean(data.can_proceed_to_step6);
+  setButtonPrimary(qs('step5-reconcile-btn'), !canStep6);
+  setButtonPrimary(qs('step5-goto-step6-btn'), canStep6);
   renderKpiStrip('step5-summary-strip', [
     { label: '計画数', value: `${s.total_planned || 0} 票` },
     { label: 'サイト一致', value: `${s.matched_count || 0} 票` },
@@ -2248,8 +2400,8 @@ function renderStep5(data) {
           .map(
             (r) => `<tr>
               <td class="cell-num">${escapeHtml(formatShortDate(r.play_date))}</td>
-              <td>${escapeHtml(r.slot_label)}</td>
-              <td>${escapeHtml(r.park_name)}</td>
+              <td class="nowrap">${escapeHtml(r.slot_label)}</td>
+              <td>${escapeHtml(formatParkName(r.park_name))}</td>
               <td class="cell-num">${r.planned_count}</td>
               <td class="cell-num"><strong>${r.confirmed_count}</strong></td>
               <td class="cell-num">${r.missing_count}</td>
@@ -2269,7 +2421,7 @@ function renderStep5(data) {
       .map(
         (op) => `<tr data-op-uid="${escapeHtml(op.op_uid)}">
           <td>${escapeHtml(op.owner_name || op.user_id)} <span class="cell-subline cell-mono">${escapeHtml(op.user_id)}</span></td>
-          <td>${escapeHtml(formatShortDate(op.play_date))} ${escapeHtml(op.slot_label)} ${escapeHtml(op.park_name)}</td>
+          <td class="nowrap">${escapeHtml(formatShortDate(op.play_date))} ${escapeHtml(op.slot_label)} ${escapeHtml(formatParkName(op.park_name))}</td>
           <td><span class="ds-badge ds-badge-warn">${escapeHtml(op.status)}</span> <span class="cell-subline">${escapeHtml(op.fetch_error || op.last_error || '')}</span></td>
           <td><button type="button" class="btn btn-ghost btn-sm s5-skip-btn">今回は見送る</button></td>
         </tr>`
@@ -2294,7 +2446,7 @@ function renderStep5(data) {
       .map(
         (ex, idx) => `<tr data-ex-idx="${idx}">
           <td>${escapeHtml(ex.owner_name || ex.user_id)}</td>
-          <td>${escapeHtml(formatShortDate(ex.play_date))} ${escapeHtml(ex.slot_label)} ${escapeHtml(ex.park_name)}</td>
+          <td class="nowrap">${escapeHtml(formatShortDate(ex.play_date))} ${escapeHtml(ex.slot_label)} ${escapeHtml(formatParkName(ex.park_name))}</td>
           <td>${escapeHtml(ex.sport || 'テニス')}</td>
           <td>
             <div class="toolbar-actions">
@@ -2330,7 +2482,7 @@ function renderStep5(data) {
   if (otherCard && otherList) {
     otherCard.classList.toggle('hidden', others.length === 0);
     otherList.innerHTML = others
-      .map((o) => `<span class="summary-chip">${escapeHtml(o.reason || '対象外')}: ${escapeHtml(o.owner_name || o.user_id)} ${escapeHtml(o.play_date || '')} (${escapeHtml(o.sport || '')})</span>`)
+      .map((o) => `<span class="summary-chip">${escapeHtml(o.reason || '対象外')}: ${escapeHtml(o.owner_name || o.user_id)} ${escapeHtml(formatShortDate(o.play_date || ''))} (${escapeHtml(o.sport || '')})</span>`)
       .join('');
   }
 }
@@ -2365,19 +2517,33 @@ function renderStep6(data) {
     const rows = data.slot_matrix || [];
     mBody.innerHTML = rows.length
       ? rows
-          .map(
-            (r) => `<tr>
+          .map((r) => {
+            let statusBadgeHtml = '<span class="ds-badge ds-badge-ok">充足</span>';
+            if (r.needs_refetch) {
+              statusBadgeHtml = '<span class="ds-badge ds-badge-warn">要再取得</span>';
+            } else if (r.shortage_against_desired > 0) {
+              statusBadgeHtml = `<span class="ds-badge ds-badge-danger">希望不足${r.shortage_against_desired}</span>`;
+            } else if (
+              r.recommended_votes !== null &&
+              r.recommended_votes !== undefined &&
+              r.resulting_votes < r.recommended_votes
+            ) {
+              statusBadgeHtml = `<span class="ds-badge ds-badge-warn">推奨まであと${r.recommended_votes - r.resulting_votes}票</span>`;
+            } else if (r.resulting_votes > 0 && r.resulting_votes < 3) {
+              statusBadgeHtml = '<span class="ds-badge ds-badge-warn">3票未満</span>';
+            }
+            return `<tr>
               <td class="cell-num">${escapeHtml(formatShortDate(r.play_date))} ${escapeHtml(r.slot_label)}</td>
-              <td>${escapeHtml(r.park_name)}</td>
+              <td>${escapeHtml(formatParkName(r.park_name))}</td>
               <td class="cell-num">${r.desired_courts}面</td>
               <td class="cell-num">${r.evening_confirmed_count}票</td>
               <td class="cell-num">${r.site_total_count === null || r.site_total_count === undefined ? '未取得' : `${r.site_total_count}票`}${r.count_inconsistent ? ' <span class="ds-badge ds-badge-danger">不整合</span>' : ''}</td>
               <td class="cell-num">${r.other_orgs_count === null || r.other_orgs_count === undefined ? '—' : `${r.other_orgs_count}票`}</td>
               <td class="cell-num">${r.recommended_votes === null || r.recommended_votes === undefined ? '—' : `${r.recommended_votes}票`}</td>
               <td class="cell-num"><strong>${r.resulting_votes}票</strong></td>
-              <td class="cell-num">${r.shortage_against_desired > 0 ? `<span class="ds-badge ds-badge-warn">不足${r.shortage_against_desired}</span>` : '<span class="ds-badge ds-badge-ok">充足</span>'}</td>
-            </tr>`
-          )
+              <td class="cell-num">${statusBadgeHtml}</td>
+            </tr>`;
+          })
           .join('')
       : '<tr><td colspan="9" class="muted-text" style="text-align:center;padding:18px;">比較対象の枠がありません。</td></tr>';
   }
@@ -2387,8 +2553,14 @@ function renderStep6(data) {
   if (uSel) {
     const pool = (data.account_pool || []).filter((a) => a.usable);
     uSel.innerHTML = pool.length
-      ? pool.map((a) => `<option value="${escapeHtml(a.user_id)}">${escapeHtml(a.owner_name || a.user_id)}${a.reserve_for_night ? ' [夜温存]' : ''} (残${a.remaining_capacity}枠)</option>`).join('')
+      ? pool.map((a) => `<option value="${escapeHtml(a.user_id)}" data-remaining="${a.remaining_capacity}" data-reserve="${a.reserve_for_night ? '1' : '0'}">${escapeHtml(a.owner_name || a.user_id)}${a.reserve_for_night ? ' [夜温存]' : ''} (残${a.remaining_capacity}枠)</option>`).join('')
       : '<option value="">利用可能な名義がありません</option>';
+    const preferredAddUser =
+      pool.find((a) => a.reserve_for_night && a.remaining_capacity > 0) ||
+      pool.find((a) => a.remaining_capacity > 0);
+    if (preferredAddUser && (!qs('step6-prop-kind') || qs('step6-prop-kind').value === 'add')) {
+      uSel.value = preferredAddUser.user_id;
+    }
   }
   const sSel = qs('step6-prop-source');
   if (sSel) {
@@ -2397,7 +2569,7 @@ function renderStep6(data) {
       evs
         .map(
           (e) =>
-            `<option value="${escapeHtml(e.op_uid)}" data-user-id="${escapeHtml(e.user_id)}">${escapeHtml(e.owner_name || e.user_id)}: ${escapeHtml(formatShortDate(e.play_date))} ${escapeHtml(e.slot_label)} ${escapeHtml(e.park_name)}</option>`
+            `<option value="${escapeHtml(e.op_uid)}" data-user-id="${escapeHtml(e.user_id)}">${escapeHtml(e.owner_name || e.user_id)}: ${escapeHtml(formatShortDate(e.play_date))} ${escapeHtml(e.slot_label)} ${escapeHtml(formatParkName(e.park_name))}</option>`
         )
         .join('');
   }
@@ -2413,7 +2585,7 @@ function renderStep6(data) {
   if (pSel) {
     const parksMap = new Map();
     (data.slot_matrix || []).forEach((r) => {
-      if (r.park_code) parksMap.set(r.park_code, r.park_name);
+      if (r.park_code) parksMap.set(r.park_code, formatParkName(r.park_name));
     });
     if (!parksMap.size) {
       parksMap.set('sarue', '猿江');
@@ -2427,19 +2599,27 @@ function renderStep6(data) {
 
   const pBody = qs('step6-proposals-tbody');
   if (pBody) {
+    const propStatusLabels = {
+      draft: ['ds-badge-neutral', '下書き'],
+      approved: ['ds-badge-ok', '確定済み'],
+      superseded: ['ds-badge-neutral', '旧案'],
+      cancelled: ['ds-badge-neutral', '取消'],
+    };
     const props = data.proposals || [];
     pBody.innerHTML = props.length
       ? props
-          .map(
-            (p) => `<tr data-prop-id="${p.proposal_id}">
+          .map((p) => {
+            const [stCls, stTxt] = propStatusLabels[p.status] || ['ds-badge-neutral', p.status];
+            const srcSlot = slotRowLabel(p.source_slot_row);
+            return `<tr data-prop-id="${p.proposal_id}">
               <td>${escapeHtml(p.action_type === 'add' ? '追加' : p.action_type === 'cancel' ? '取消' : '移動')}</td>
               <td>${escapeHtml(p.owner_name || p.user_id)}</td>
-              <td>${p.source_play_date ? `${escapeHtml(formatShortDate(p.source_play_date))} ${escapeHtml(p.source_park_name)}` : '—'}</td>
-              <td>${p.action_type === 'cancel' ? 'なし（取消）' : `${escapeHtml(formatShortDate(p.play_date))} ${escapeHtml(p.slot_label)} ${escapeHtml(p.park_name)}`}</td>
-              <td><span class="ds-badge ds-badge-neutral">${escapeHtml(p.status)}</span></td>
+              <td class="nowrap">${p.source_play_date ? `${escapeHtml(formatShortDate(p.source_play_date))} ${escapeHtml(srcSlot)} ${escapeHtml(formatParkName(p.source_park_name))}` : '—'}</td>
+              <td class="nowrap">${p.action_type === 'cancel' ? 'なし（取消）' : `${escapeHtml(formatShortDate(p.play_date))} ${escapeHtml(p.slot_label)} ${escapeHtml(formatParkName(p.park_name))}`}</td>
+              <td><span class="ds-badge ${stCls}">${escapeHtml(stTxt)}</span></td>
               <td><button type="button" class="btn btn-danger btn-sm s6-del-prop-btn">削除</button></td>
-            </tr>`
-          )
+            </tr>`;
+          })
           .join('')
       : '<tr><td colspan="6" class="muted-text" style="text-align:center;padding:18px;">追加・変更の提案はありません（このまま「夕方通りで確定」も選べます）。</td></tr>';
 
@@ -2471,6 +2651,19 @@ function renderStep7(data) {
     }
   }
   const b = data.status_buckets || {};
+  const ops = data.ops || [];
+  const hasUnsent = (b.unsent || 0) > 0;
+  const hasSending = ops.some((o) => o.status === 'sending');
+  const canStep8 = Boolean(data.can_proceed_to_step8);
+  if (qs('step7-start-btn')) qs('step7-start-btn').disabled = !hasUnsent;
+  if (qs('step7-run-apply-btn')) {
+    qs('step7-run-apply-btn').disabled = !hasUnsent && !hasSending;
+    setButtonPrimary(qs('step7-run-apply-btn'), hasUnsent || hasSending);
+  }
+  if (qs('step7-stop-btn')) qs('step7-stop-btn').disabled = !hasSending;
+  if (qs('step7-goto-step8-btn')) {
+    setButtonPrimary(qs('step7-goto-step8-btn'), canStep8 && !hasUnsent && !hasSending);
+  }
   renderKpiStrip('step7-summary-strip', [
     { label: '未送信', value: `${b.unsent || 0} 件` },
     { label: '手作業対応', value: `${b.manual || 0} 件` },
@@ -2485,20 +2678,21 @@ function renderStep7(data) {
     const moves = data.move_resume_states || [];
     moveCard.classList.toggle('hidden', moves.length === 0);
     moveBody.innerHTML = moves
-      .map(
-        (m) => `<tr>
+      .map((m) => {
+        const origSlot = slotRowLabel(m.orig.slot_row);
+        const destSlot = slotRowLabel(m.dest.slot_row);
+        return `<tr>
           <td>${escapeHtml(m.owner_name || m.user_id)}</td>
-          <td>${escapeHtml(formatShortDate(m.orig.play_date))} ${escapeHtml(m.orig.park_name)} (${m.orig.present === null ? '未確認' : m.orig.present ? 'あり' : 'なし'})</td>
-          <td>${escapeHtml(formatShortDate(m.dest.play_date))} ${escapeHtml(m.dest.park_name)} (${m.dest.present === null ? '未確認' : m.dest.present ? 'あり' : 'なし'})</td>
+          <td class="nowrap">${escapeHtml(formatShortDate(m.orig.play_date))} ${escapeHtml(origSlot)} ${escapeHtml(formatParkName(m.orig.park_name))} (${m.orig.present === null ? '未確認' : m.orig.present ? 'あり' : 'なし'})</td>
+          <td class="nowrap">${escapeHtml(formatShortDate(m.dest.play_date))} ${escapeHtml(destSlot)} ${escapeHtml(formatParkName(m.dest.park_name))} (${m.dest.present === null ? '未確認' : m.dest.present ? 'あり' : 'なし'})</td>
           <td><span class="ds-badge ${m.resume_state === 'move_completed' ? 'ds-badge-ok' : m.resume_state === 'unknown' ? 'ds-badge-danger' : 'ds-badge-warn'}">${escapeHtml(m.label)}</span></td>
-        </tr>`
-      )
+        </tr>`;
+      })
       .join('');
   }
 
   const tbody = qs('step7-ops-tbody');
   if (!tbody) return;
-  const ops = data.ops || [];
   if (!ops.length) {
     tbody.innerHTML = '<tr><td colspan="5" class="muted-text" style="text-align:center;padding:18px;">夜変更の操作はありません。</td></tr>';
     return;
@@ -2508,14 +2702,14 @@ function renderStep7(data) {
       (op) => `<tr data-op-uid="${escapeHtml(op.op_uid)}">
         <td>${op.op_type === 'manual_cancel' ? '<span class="ds-badge ds-badge-warn">手動取消</span>' : '<span class="ds-badge ds-badge-info">夜追加</span>'}</td>
         <td>${escapeHtml(op.owner_name || op.user_id)}</td>
-        <td>${escapeHtml(formatShortDate(op.play_date))} ${escapeHtml(op.slot_label)} ${escapeHtml(op.park_name)}</td>
+        <td class="nowrap">${escapeHtml(formatShortDate(op.play_date))} ${escapeHtml(op.slot_label)} ${escapeHtml(formatParkName(op.park_name))}</td>
         <td><span class="ds-badge ds-badge-neutral">${escapeHtml(op.display_status || op.status)}</span></td>
         <td>
           <div class="toolbar-actions">
             ${
               op.op_type === 'manual_cancel'
                 ? '<button type="button" class="btn btn-primary btn-sm s7-manual-done-btn">手動取消完了</button>'
-                : '<button type="button" class="btn btn-ghost btn-sm s7-mark-btn" data-outcome="applied">送信済</button>'
+                : '<button type="button" class="btn btn-ghost btn-sm s7-mark-btn" data-outcome="applied">手動送信済みを記録</button>'
             }
             <button type="button" class="btn btn-ghost btn-sm s7-mark-btn" data-outcome="skipped">見送る</button>
           </div>
@@ -2552,6 +2746,9 @@ async function loadStep7() {
 function renderStep8(data) {
   state.step8Data = data;
   const s = data.summary || {};
+  const canStep9 = Boolean(data.can_proceed_to_step9) && (s.unconfirmed_count || 0) === 0;
+  setButtonPrimary(qs('step8-reconcile-btn'), !canStep9);
+  setButtonPrimary(qs('step8-next-btn'), canStep9);
   renderKpiStrip('step8-summary-strip', [
     { label: '確認対象', value: `${s.total_checked || 0} 件` },
     { label: '当選', value: `${s.won_count || 0} 件` },
@@ -2587,7 +2784,7 @@ function renderStep8(data) {
       const [cls, lbl] = stMap[o.outcome_status] || ['ds-badge-neutral', o.outcome_status];
       return `<tr>
         <td>${escapeHtml(o.owner_name || o.user_id)} <span class="cell-subline cell-mono">${escapeHtml(o.user_id)}</span></td>
-        <td>${escapeHtml(formatShortDate(o.play_date))} ${escapeHtml(o.slot_label)} ${escapeHtml(o.park_name)}</td>
+        <td class="nowrap">${escapeHtml(formatShortDate(o.play_date))} ${escapeHtml(o.slot_label)} ${escapeHtml(formatParkName(o.park_name))}</td>
         <td><span class="ds-badge ${cls}">${escapeHtml(lbl)}</span></td>
         <td>${escapeHtml(o.reservation_status === 'verified_reserved' ? 'すでに予約確認済み' : '—')}</td>
         <td class="cell-subline">${escapeHtml(o.notes || '')}</td>
@@ -2605,6 +2802,22 @@ async function loadStep8() {
 function renderStep9(data) {
   state.step9Data = data;
   const s = data.summary || {};
+  const wonAll = data.won_outcomes || [];
+  const isProtectedWin = (w) =>
+    w.reservation_status === 'verified_reserved' ||
+    w.confirm_status === 'confirmed' ||
+    w.confirm_status === 'submitted_waiting_reserve' ||
+    (w.secured_courts || 0) > 0 ||
+    Boolean(w.reservation_no);
+  const unprotectedCount = wonAll.filter((w) => !isProtectedWin(w)).length;
+  const skipAllBtn = qs('step9-skip-all-btn');
+  if (skipAllBtn) {
+    skipAllBtn.classList.remove('btn-ghost', 'btn-primary');
+    skipAllBtn.classList.add('btn-danger');
+    skipAllBtn.disabled = unprotectedCount === 0;
+  }
+  const canStep10 = Boolean(data.can_proceed_to_step10) && (s.pending_count || 0) === 0;
+  setButtonPrimary(qs('step9-goto-step10-btn'), canStep10 || Boolean(data.can_proceed_to_step10));
   renderKpiStrip('step9-summary-strip', [
     { label: '当選合計', value: `${s.won_count || 0} 件` },
     { label: '確保する', value: `${s.selected_count || 0} 件` },
@@ -2627,23 +2840,30 @@ function renderStep9(data) {
             ? `<span class="ds-badge ds-badge-warn">あと ${Math.abs(g.gap_against_desired)} 面不足</span>`
             : `<span class="ds-badge ds-badge-info">希望より +${g.gap_against_desired} 面</span>`;
       const itemsHtml = g.items
-        .map(
-          (w) => `<div class="step9-win-row" data-outcome-uid="${escapeHtml(w.outcome_uid)}">
+        .map((w) => {
+          const protectedWin = isProtectedWin(w);
+          const protBadge =
+            w.reservation_status === 'verified_reserved'
+              ? '<span class="ds-badge ds-badge-ok" style="margin-left:6px;">予約確認済み（変更不可）</span>'
+              : protectedWin
+                ? '<span class="ds-badge ds-badge-info" style="margin-left:6px;">確定記録済み</span>'
+                : '';
+          return `<div class="step9-win-row" data-outcome-uid="${escapeHtml(w.outcome_uid)}">
             <div>
               <strong>${escapeHtml(w.owner_name || w.user_id)}</strong>
-              <span class="cell-subline cell-mono">${escapeHtml(w.user_id)}</span>
+              <span class="cell-subline cell-mono">${escapeHtml(w.user_id)}</span>${protBadge}
             </div>
             <div class="toolbar-actions">
-              <button type="button" class="btn ${w.selection_status === 'confirm' ? 'btn-primary' : 'btn-ghost'} btn-sm s9-pick-btn" data-dec="confirm">確保する</button>
-              <button type="button" class="btn ${w.selection_status === 'skip' ? 'btn-danger' : 'btn-ghost'} btn-sm s9-pick-btn" data-dec="skip">見送る</button>
-              <button type="button" class="btn ${w.selection_status === 'unselected' ? 'btn-ghost' : 'btn-ghost'} btn-sm s9-pick-btn" data-dec="unselected">未判断に戻す</button>
+              <button type="button" class="btn ${w.selection_status === 'confirm' ? 'btn-primary' : 'btn-ghost'} btn-sm s9-pick-btn" data-dec="confirm" aria-pressed="${w.selection_status === 'confirm'}">確保する</button>
+              <button type="button" class="btn ${w.selection_status === 'skip' ? 'btn-danger' : 'btn-ghost'} btn-sm s9-pick-btn" data-dec="skip" aria-pressed="${w.selection_status === 'skip'}" ${protectedWin ? 'disabled title="確定または予約確認済みの枠は見送りに変更できません"' : ''}>見送る</button>
+              <button type="button" class="btn ${w.selection_status === 'unselected' ? 'btn-active-neutral' : 'btn-ghost'} btn-sm s9-pick-btn" data-dec="unselected" aria-pressed="${w.selection_status === 'unselected'}" ${protectedWin ? 'disabled title="確定または予約確認済みの枠は未判断へ戻せません"' : ''}>未判断に戻す</button>
             </div>
-          </div>`
-        )
+          </div>`;
+        })
         .join('');
       return `<div class="step9-group-card">
         <div class="step9-group-head">
-          <div><strong>${escapeHtml(formatShortDate(g.play_date))} ${escapeHtml(g.slot_label)} ${escapeHtml(g.park_name)}</strong>　希望 ${g.desired_courts}面 ／ 当選 ${g.won_count}件 ／ 選択 ${g.selected_count}件</div>
+          <div><strong>${escapeHtml(formatShortDate(g.play_date))} ${escapeHtml(g.slot_label)} ${escapeHtml(formatParkName(g.park_name))}</strong>　希望 ${g.desired_courts}面 ／ 当選 ${g.won_count}件 ／ 選択 ${g.selected_count}件</div>
           <div>${gapText}</div>
         </div>
         ${itemsHtml}
@@ -2656,6 +2876,9 @@ function renderStep9(data) {
       const uid = btn.closest('.step9-win-row').dataset.outcomeUid;
       const dec = btn.dataset.dec;
       const res = await window.pywebview.api.toggle_win_selection(state.targetYm, uid, dec);
+      if (!res || !res.ok) {
+        await showAlert('変更できません', (res && res.message) || '確定または予約確認済みの枠は変更できません。');
+      }
       if (res && res.state) renderStep9(res.state);
       await loadMonthlyResumeSummary();
     });
@@ -2671,12 +2894,16 @@ async function loadStep9() {
 function renderStep10(data) {
   state.step10Data = data;
   const sBanner = qs('step10-safety-banner');
-  if (sBanner) sBanner.textContent = data.safety_notice || '';
+  if (sBanner) {
+    sBanner.textContent = '安全のため、サイト上の確定ボタンは自動押下しません。確認ツールまたはサイト上で確定手続きを行った後、下の欄に利用目的・予定人数を入力して「確定記録」を押してください。';
+  }
   const s = data.summary || {};
+  const canStep11 = Boolean(data.can_proceed_to_step11);
+  setButtonPrimary(qs('step10-goto-step11-btn'), canStep11);
   renderKpiStrip('step10-summary-strip', [
     { label: '確保選択枠', value: `${s.total_selected || 0} 件` },
     { label: '確定記録済み', value: `${s.confirmed_count || 0} 件` },
-    { label: 'DOM採取のみ', value: `${s.captured_count || 0} 件` },
+    { label: '画面確認のみ', value: `${s.captured_count || 0} 件` },
     { label: '未完了・要入力', value: `${s.pending_input_count || 0} 件` },
   ]);
 
@@ -2710,7 +2937,7 @@ function renderStep10(data) {
       const badgeTxt = it.confirm_status === 'confirmed' ? '確定記録済' : it.confirm_status === 'captured' ? '採取済' : '未記録';
       return `<tr data-outcome-uid="${escapeHtml(it.outcome_uid)}">
         <td>${escapeHtml(it.owner_name || it.user_id)}${it.multi_win_same_user ? '<span class="multi-win-note">同人複数当選</span>' : ''}<div class="cell-subline cell-mono">${escapeHtml(it.user_id)}</div></td>
-        <td>${escapeHtml(formatShortDate(it.play_date))} ${escapeHtml(it.slot_label)}<div class="cell-subline">${escapeHtml(it.park_name)}</div></td>
+        <td><span class="nowrap">${escapeHtml(formatShortDate(it.play_date))} ${escapeHtml(it.slot_label)}</span><div class="cell-subline">${escapeHtml(formatParkName(it.park_name))}</div></td>
         <td><input type="text" class="input input-full s10-purpose" value="${escapeHtml(valPurpose)}" placeholder="サイト上の利用目的" /></td>
         <td><input type="number" min="1" class="input input-full s10-people" value="${escapeHtml(valPeople)}" placeholder="人数" /></td>
         <td><input type="text" class="input input-full s10-resno" value="${escapeHtml(valResNo)}" placeholder="任意" /></td>
@@ -2772,7 +2999,7 @@ function renderStep11(data) {
   renderKpiStrip('step11-summary-strip', [
     { label: '希望計', value: `${s.total_desired_courts || 0} 面` },
     { label: '予約確認済', value: `${s.total_verified_courts || 0} 面` },
-    { label: '不足合計(非相殺)', value: `${s.total_shortage || 0} 面` },
+    { label: '不足合計（枠別）', value: `${s.total_shortage || 0} 面` },
     { label: '超過合計', value: `${s.total_excess || 0} 面` },
     { label: '反映待ち', value: `${s.pending_reflection_count || 0} 件` },
   ]);
@@ -2780,7 +3007,7 @@ function renderStep11(data) {
   const closedBanner = qs('step11-closed-banner');
   if (closedBanner) {
     if (data.month_closed) {
-      closedBanner.textContent = `${formatYmLabel(data.target_ym)} は締め完了済みです（${data.month_closed_at}）。`;
+      closedBanner.textContent = `${formatYmLabel(data.target_ym)} は締め完了済みです（${formatShortTimestamp(data.month_closed_at)}）。`;
       closedBanner.classList.remove('hidden');
     } else {
       closedBanner.classList.add('hidden');
@@ -2796,10 +3023,36 @@ function renderStep11(data) {
     if (s.fetch_failed_count > 0) msgs.push(`取得失敗 ${s.fetch_failed_count} 件`);
     if (s.other_scope_count > 0) msgs.push(`対象外(他月/他種目) ${s.other_scope_count} 件は集計から除外`);
     if (msgs.length) {
-      alertsEl.textContent = msgs.join(' ／ ');
+      const resumeStep = data.resume_step && STEP_NUM_TO_TAB[data.resume_step] ? Number(data.resume_step) : null;
+      const resumeBtnHtml =
+        !data.month_closed && resumeStep && resumeStep !== 11
+          ? `<button id="step11-resume-step-btn" type="button" class="btn btn-primary btn-sm" style="flex-shrink:0;">Step ${resumeStep} へ戻る</button>`
+          : '';
+      alertsEl.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;flex-wrap:wrap;"><span>${msgs.map((m) => escapeHtml(m)).join(' ／ ')}</span>${resumeBtnHtml}</div>`;
       alertsEl.classList.remove('hidden');
+      const rBtn = qs('step11-resume-step-btn');
+      if (rBtn && resumeStep) {
+        rBtn.addEventListener('click', () => switchTab(STEP_NUM_TO_TAB[resumeStep]));
+      }
     } else {
       alertsEl.classList.add('hidden');
+    }
+  }
+
+  const closeBtn = qs('step11-close-month-btn');
+  if (closeBtn) {
+    if (data.month_closed) {
+      closeBtn.disabled = true;
+      closeBtn.textContent = '締め完了済み';
+      setButtonPrimary(closeBtn, false);
+    } else if (!data.can_close_cleanly) {
+      closeBtn.disabled = false;
+      closeBtn.textContent = '事情メモ付きで締める';
+      setButtonPrimary(closeBtn, false);
+    } else {
+      closeBtn.disabled = false;
+      closeBtn.textContent = '今月を締める';
+      setButtonPrimary(closeBtn, true);
     }
   }
 
@@ -2811,8 +3064,8 @@ function renderStep11(data) {
         .map(
           (r) => `<tr>
             <td class="cell-num">${escapeHtml(formatShortDate(r.play_date))}</td>
-            <td>${escapeHtml(r.slot_label)}</td>
-            <td>${escapeHtml(r.park_name)}</td>
+            <td class="nowrap">${escapeHtml(r.slot_label)}</td>
+            <td>${escapeHtml(formatParkName(r.park_name))}</td>
             <td class="cell-num">${r.desired_courts}</td>
             <td class="cell-num">${r.selected_count}</td>
             <td class="cell-num"><strong>${r.verified_reserved_count}</strong></td>
@@ -2920,8 +3173,8 @@ function renderAccounts(accounts) {
         <td><input type="checkbox" class="acc-toggle-active" ${a.active ? 'checked' : ''} /></td>
         <td><input type="checkbox" class="acc-toggle-night" ${a.reserve_for_night ? 'checked' : ''} /></td>
         <td>${a.penalty_status ? `<span class="status-pill danger">${escapeHtml(a.penalty_status)}</span>` : 'なし'}</td>
-        <td class="cell-num">${escapeHtml(a.expiry_date || '-')}</td>
-        <td class="cell-subline" style="margin:0;">${escapeHtml(a.last_checked_at || '-')}</td>
+        <td class="cell-num">${escapeHtml(formatDateSlash(a.expiry_date) || '-')}</td>
+        <td class="cell-subline cell-num" style="margin:0;">${escapeHtml(formatShortTimestamp(a.last_checked_at) || '-')}</td>
         <td>${escapeHtml(a.notes || '')}</td>
         <td>
           <div class="toolbar-actions">
@@ -3009,6 +3262,7 @@ async function resetSettingsForm() {
 // === UPDATES ===
 async function runUpdateCheck(silent = false) {
   const box = qs('update-status-box');
+  const installBtn = qs('install-update-btn');
   if (!silent && box) box.textContent = '最新版を確認中...';
   const info = await window.pywebview.api.check_for_updates();
   state.updateInfo = info;
@@ -3016,14 +3270,26 @@ async function runUpdateCheck(silent = false) {
   const nowTime = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
   if (!info || !info.ok) {
     if (!silent && box) box.textContent = info ? info.message : '確認に失敗しました。';
+    if (installBtn) {
+      installBtn.disabled = true;
+      setButtonPrimary(installBtn, false);
+    }
     return;
   }
   if (info.has_update) {
     qs('update-banner-text').textContent = `v${info.latest_version} あり`;
     banner.classList.remove('hidden');
+    if (installBtn) {
+      installBtn.disabled = false;
+      setButtonPrimary(installBtn, true);
+    }
     if (box) box.textContent = `最新バージョン: v${info.latest_version} (現在 v${info.current_version}) [${nowTime}]\n${info.release_notes || ''}`;
   } else {
     banner.classList.add('hidden');
+    if (installBtn) {
+      installBtn.disabled = true;
+      setButtonPrimary(installBtn, false);
+    }
     if (box) {
       box.textContent = silent
         ? '「更新を確認」を押すと最新バージョンを確認します。'
@@ -3186,9 +3452,39 @@ async function init() {
 // === EVENT LISTENERS ===
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    qsa('.modal-backdrop:not(.hidden)').forEach((el) => el.classList.add('hidden'));
+    const visibleModals = qsa('.modal-backdrop:not(.hidden)');
+    if (visibleModals.length) {
+      const topModal = visibleModals.find((el) => el.classList.contains('is-top')) || visibleModals[visibleModals.length - 1];
+      hideModal(topModal.id, { invokeCancel: true });
+      return;
+    }
+    if (state.activeWorkspace === 'settings') {
+      qs('settings-back-btn')?.click();
+    }
   }
 });
+
+qsa('[data-modal-close]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const targetId = btn.dataset.modalClose;
+    if (targetId) hideModal(targetId, { invokeCancel: true });
+  });
+});
+
+if (qs('open-help-btn')) {
+  qs('open-help-btn').addEventListener('click', () => openHelp());
+}
+
+if (qs('toggle-password-visibility-btn') && qs('setting-password-input')) {
+  qs('toggle-password-visibility-btn').addEventListener('click', () => {
+    const inp = qs('setting-password-input');
+    const btn = qs('toggle-password-visibility-btn');
+    const nextShow = inp.type === 'password';
+    inp.type = nextShow ? 'text' : 'password';
+    btn.textContent = nextShow ? '隠す' : '表示';
+    btn.setAttribute('aria-pressed', nextShow ? 'true' : 'false');
+  });
+}
 
 qsa('.workspace-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -3254,6 +3550,9 @@ qs('step1-toggle-list-btn').addEventListener('click', () => {
   const currentlyOpen = card && !card.classList.contains('hidden');
   state.step1ListOpen = !currentlyOpen;
   if (state.step1Data) renderStep1(state.step1Data);
+  if (!currentlyOpen && card) {
+    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
 });
 
 qs('step1-sync-roster-btn').addEventListener('click', async () => {
@@ -3734,6 +4033,17 @@ function syncStep6ProposalFormState() {
     if (dateEl) dateEl.disabled = false;
     if (slotEl) slotEl.disabled = false;
     if (parkEl) parkEl.disabled = false;
+    if (userEl) {
+      const selOpt = userEl.options[userEl.selectedIndex];
+      const rem = selOpt && selOpt.dataset ? Number(selOpt.dataset.remaining || 0) : 0;
+      if (rem <= 0) {
+        const opts = Array.from(userEl.options);
+        const best =
+          opts.find((o) => Number(o.dataset.remaining || 0) > 0 && o.dataset.reserve === '1') ||
+          opts.find((o) => Number(o.dataset.remaining || 0) > 0);
+        if (best) userEl.value = best.value;
+      }
+    }
   } else if (kind === 'cancel') {
     srcEl.disabled = false;
     if (dateEl) dateEl.disabled = true;

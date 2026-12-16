@@ -37,6 +37,7 @@
           <span id="update-banner-text">新バージョンあり</span>
           <button id="banner-update-btn" type="button" class="btn btn-primary btn-sm">更新</button>
         </div>
+        <button id="open-help-btn" type="button" class="btn btn-ghost btn-sm">ヘルプ</button>
         <button id="open-settings-btn" type="button" class="btn btn-ghost btn-sm" data-workspace="settings">設定</button>
       </div>
     </div>
@@ -49,7 +50,7 @@
         <nav class="subtab-bar stepper-bar" role="tablist" aria-label="月ごとの申込み工程">
           <button type="button" class="subtab-btn active" role="tab" aria-selected="true" data-tab="step1"><span class="step-dot" data-step-dot="1"></span>① 名義</button>
           <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-tab="plan"><span class="step-dot" data-step-dot="2"></span>② 計画</button>
-          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-tab="alloc"><span class="step-dot" data-step-dot="3"></span>③ 割振</button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-tab="alloc"><span class="step-dot" data-step-dot="3"></span>③ 割り振り</button>
           <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-tab="step4"><span class="step-dot" data-step-dot="4"></span>④ 夕方</button>
           <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-tab="step5"><span class="step-dot" data-step-dot="5"></span>⑤ 照合</button>
           <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-tab="step6"><span class="step-dot" data-step-dot="6"></span>⑥ 夜調整</button>
@@ -70,7 +71,7 @@
           </div>
           <div class="utility-tab-group">
             <button type="button" class="subtab-btn util-tab-btn" role="tab" aria-selected="false" data-tab="run">実行・ログ</button>
-            <button type="button" class="subtab-btn util-tab-btn" role="tab" aria-selected="false" data-tab="results">生データ</button>
+            <button type="button" class="subtab-btn util-tab-btn" role="tab" aria-selected="false" data-tab="results">結果一覧</button>
           </div>
         </div>
       </div>
@@ -406,7 +407,10 @@
         <!-- TICKET EDIT DRAWER -->
         <div id="step3-edit-panel" class="ledger-card inline-form-card hidden">
           <div class="inline-form-header">
-            <div class="ledger-card-title" id="step3-edit-title">票の編集</div>
+            <div>
+              <div class="ledger-card-title" id="step3-edit-title">票の編集</div>
+              <div class="muted-text" id="step3-edit-sub"></div>
+            </div>
             <button id="step3-edit-close-btn" type="button" class="btn btn-ghost btn-sm">閉じる</button>
           </div>
           <div class="step3-edit-grid">
@@ -445,7 +449,7 @@
           <div class="ledger-card-header">
             <div>
               <div class="ledger-card-title">日時・公園別の割り振り（合計 <span id="step3-total-votes">0</span> 票）</div>
-              <div class="muted-text" id="step3-people-meta">クリックした票の移動・交換・固定ができます</div>
+              <div class="muted-text" id="step3-people-meta">クリックした票の移動・交換・固定ができます（<span id="step3-legend-note">固定 = 手動固定／保 = 送信・反映済み保護</span>）</div>
             </div>
             <div class="toolbar-actions" id="step3-status-chips"></div>
           </div>
@@ -514,7 +518,7 @@
           <div class="ledger-card-header">
             <div>
               <div class="ledger-card-title">夕方申込み一覧</div>
-              <div class="muted-text">結果不明(unknown)・送信済みは自動再送対象になりません（⑤で照合します）</div>
+              <div class="muted-text">結果不明（サイト確認待ち）・送信済みは自動再送対象になりません（⑤で照合します）</div>
             </div>
             <button id="step4-goto-step5-btn" type="button" class="btn btn-ghost btn-sm">⑤ 申込照合へ →</button>
           </div>
@@ -680,9 +684,9 @@
             </label>
             <label class="form-col">
               <span>先の日付・時間</span>
-              <div class="row-left">
-                <select id="step6-prop-date" class="input select-full"></select>
-                <select id="step6-prop-slot" class="input">
+              <div class="step6-date-slot-row">
+                <select id="step6-prop-date" class="input select-full" aria-label="変更先の日付"></select>
+                <select id="step6-prop-slot" class="input" aria-label="変更先の時間帯">
                   <option value="5">17〜19時</option>
                   <option value="6">19〜21時</option>
                 </select>
@@ -719,7 +723,7 @@
         <div class="canvas-header">
           <div>
             <h1 class="canvas-title">⑦ 夜の反映確認・再開</h1>
-            <p class="canvas-sub">手動取消・夜追加の実行状態と、移動ペアのサイト両面観測（5状態再開表）を確認します。</p>
+            <p class="canvas-sub">手動取消・夜追加の実行状態と、移動（取消＋追加）のサイト反映状況を確認します。</p>
           </div>
           <div class="toolbar-actions">
             <button id="step7-run-apply-btn" type="button" class="btn btn-primary">夜追加を実行（自動送信）</button>
@@ -732,7 +736,7 @@
 
         <div id="step7-move-card" class="ledger-card hidden">
           <div class="ledger-card-header">
-            <div class="ledger-card-title">移動（取消＋追加）の5状態再開表</div>
+            <div class="ledger-card-title">移動（取消＋追加）の反映状況</div>
           </div>
           <div class="table-wrap-clean">
             <table class="ledger-table">
@@ -741,7 +745,7 @@
                   <th>名義</th>
                   <th>元の票</th>
                   <th>移動先</th>
-                  <th>現在の再開判断</th>
+                  <th>現在の状態</th>
                 </tr>
               </thead>
               <tbody id="step7-move-tbody"></tbody>
@@ -751,7 +755,7 @@
 
         <div class="ledger-card">
           <div class="ledger-card-header">
-            <div class="ledger-card-title">夜の操作一覧（5状態管理）</div>
+            <div class="ledger-card-title">夜の操作一覧</div>
             <div class="toolbar-actions">
               <button id="step7-start-btn" type="button" class="btn btn-ghost btn-sm">開始記録のみ作成</button>
               <button id="step7-stop-btn" type="button" class="btn btn-danger btn-sm">停止</button>
@@ -764,7 +768,7 @@
                   <th>種別</th>
                   <th>名義</th>
                   <th>日時・公園</th>
-                  <th>表示状態</th>
+                  <th>状態</th>
                   <th>操作</th>
                 </tr>
               </thead>
@@ -790,13 +794,11 @@
         <div id="step8-all-lost-banner" class="ds-callout ds-callout-info hidden"></div>
         <div id="step8-summary-strip" class="kpi-strip"></div>
         <div class="ledger-card">
+          <div class="ledger-card-header">
+            <div class="ledger-card-title">当落照合一覧</div>
+          </div>
           <div class="table-wrap-clean">
             <table class="ledger-table">
-              <thead>
-                <tr>
-                  <th>名義（会員番号）</th>
-                  <th>日時・公園</th>
-                  <th>当落結果</th>
                   <th>予約状況</th>
                   <th>備考</th>
                 </tr>
@@ -827,17 +829,20 @@
       <section id="tab-step10" class="tab-panel" role="tabpanel">
         <div class="canvas-header">
           <div>
-            <h1 class="canvas-title">⑩ 当選確定（安全ガード）</h1>
+            <h1 class="canvas-title">⑩ 当選確定（安全確認）</h1>
             <p class="canvas-sub">⑨で選んだ枠ごとに「利用目的」「予定人数」を必ず揃えて手続き状況を記録します。</p>
           </div>
           <div class="toolbar-actions">
-            <button id="step10-run-capture-btn" type="button" class="btn btn-ghost">画面採取ツール起動 (capture)</button>
+            <button id="step10-run-capture-btn" type="button" class="btn btn-ghost">サイト画面を読み取り確認（安全モード）</button>
             <button id="step10-goto-step11-btn" type="button" class="btn btn-primary">⑪ 予約照合へ →</button>
           </div>
         </div>
         <div id="step10-safety-banner" class="ds-callout ds-callout-info"></div>
         <div id="step10-summary-strip" class="kpi-strip"></div>
         <div class="ledger-card">
+          <div class="ledger-card-header">
+            <div class="ledger-card-title">確保枠の確定手続き</div>
+          </div>
           <div class="table-wrap-clean">
             <table class="ledger-table">
               <thead>
@@ -861,7 +866,7 @@
         <div class="canvas-header">
           <div>
             <h1 class="canvas-title">⑪ 予約照合・月次締め</h1>
-            <p class="canvas-sub">今月・テニスのみを集計し、別公園・別時間帯での不足相殺なしに確保面数を確定します。</p>
+            <p class="canvas-sub">今月・テニスのみを集計し、公園・時間帯ごとに不足と超過を分けて集計します。</p>
           </div>
           <div class="toolbar-actions">
             <button id="step11-run-reserve-btn" type="button" class="btn btn-ghost">予約確認ツールを実行</button>
@@ -935,8 +940,8 @@
                 <div class="row">
                   <label for="confirm-win-mode-select">当選確定モード</label>
                   <select id="confirm-win-mode-select" class="input input-md">
-                    <option value="capture">DOM採取（確定押下なし）</option>
-                    <option value="execute">確定実行（要検証済み）</option>
+                    <option value="capture">画面確認のみ（確定ボタンを押さない・安全）</option>
+                    <option value="execute">確定実行（検証済み設定がある場合のみ）</option>
                   </select>
                 </div>
               </div>
@@ -960,7 +965,7 @@
             </section>
           </aside>
 
-          <main class="right">
+          <div class="right">
             <section class="ledger-card card-pad status-card">
               <div class="status-row">
                 <div class="status-left">
@@ -981,7 +986,7 @@
                 <div id="log-lines"></div>
               </div>
             </section>
-          </main>
+          </div>
         </div>
       </section>
 
@@ -1033,7 +1038,7 @@
           </div>
         </div>
         <div class="toolbar-actions">
-          <button id="roster-sync-btn" type="button" class="btn btn-ghost">名簿を読み込む</button>
+          <button id="roster-sync-btn" type="button" class="btn btn-ghost">名簿を同期</button>
         </div>
       </div>
 
@@ -1072,7 +1077,7 @@
                 <option value="suspended">一時停止中</option>
                 <option value="removed">名簿外</option>
               </select>
-              <button id="roster-open-sheet-btn" type="button" class="btn btn-ghost btn-sm">名簿を開く</button>
+              <button id="roster-open-sheet-btn" type="button" class="btn btn-ghost btn-sm">スプレッドシートを開く</button>
             </div>
           </div>
 
@@ -1181,6 +1186,9 @@
         <details id="wb-history-details" class="history-details">
           <summary id="wb-history-summary">反映済み・履歴（0件）</summary>
           <div class="ledger-card" style="margin-top: 8px;">
+            <div class="ledger-card-header">
+              <div class="ledger-card-title">反映履歴一覧</div>
+            </div>
             <div class="table-wrap-clean">
               <table class="ledger-table">
                 <thead>
@@ -1216,87 +1224,93 @@
         <div class="ledger-card card-pad settings-side-card">
           <div class="ledger-section-title">基本設定 &amp; 固定名簿接続</div>
           <div class="settings-grid compact-settings">
-            <div class="field">
-              <label>データ保存先</label>
-              <select data-setting="storage_mode" class="input input-full">
-                <option value="sqlite">ローカルDB (SQLite・推奨)</option>
-                <option value="sheets">Googleスプレッドシート (旧互換)</option>
-              </select>
+            <div class="field field-with-btn">
+              <label for="setting-password-input">共通パスワード</label>
+              <input id="setting-password-input" data-setting="password" type="password" autocomplete="off" spellcheck="false" />
+              <button id="toggle-password-visibility-btn" type="button" class="btn btn-ghost btn-sm" aria-pressed="false">表示</button>
             </div>
             <div class="field">
-              <label>DBファイルパス</label>
-              <input data-setting="db_path" type="text" autocomplete="off" spellcheck="false" />
+              <label for="setting-retries-input">最大再試行回数</label>
+              <input id="setting-retries-input" data-setting="max_retries_per_user" type="text" inputmode="numeric" />
             </div>
-            <div class="field">
-              <label>共通パスワード</label>
-              <input data-setting="password" type="text" autocomplete="off" spellcheck="false" />
-            </div>
-            <div class="field">
-              <label>最大再試行回数</label>
-              <input data-setting="max_retries_per_user" type="text" inputmode="numeric" />
-            </div>
-            <div class="field">
-              <label>配信GitHubリポ</label>
-              <input data-setting="github_repo" type="text" autocomplete="off" spellcheck="false" />
-            </div>
-            <div class="field">
-              <label>GitHubトークン(任意)</label>
-              <input data-setting="github_token" type="password" autocomplete="off" placeholder="Privateリポ時のみ" />
-            </div>
-            <details class="legacy-details" open>
-              <summary>Google名簿・認証設定（固定名簿はここで接続）</summary>
-              <div class="settings-grid" style="margin-top: 8px;">
-                <div class="field field-with-btn">
-                  <label>サービスアカウントJSON</label>
-                  <input data-setting="sheets_credentials" type="text" autocomplete="off" spellcheck="false" />
-                  <button id="settings-file" type="button" class="btn btn-ghost btn-sm">選択</button>
-                </div>
-                <div class="field">
-                  <label>固定名簿シートID / URL</label>
-                  <input data-setting="roster_sheet_id" type="text" autocomplete="off" />
-                </div>
-                <div class="field">
-                  <label>固定名簿タブ名</label>
-                  <input data-setting="roster_tab_name" type="text" autocomplete="off" placeholder="例: 名簿" />
-                </div>
-              </div>
-              <div style="margin-top: 8px; text-align: right;">
-                <button id="settings-open-fixed-modal-btn" type="button" class="btn btn-ghost btn-sm">タブ一覧から固定名簿を選ぶ</button>
-              </div>
-            </details>
-            <details class="legacy-details">
-              <summary>旧自動化シート設定（新運用では空欄可）</summary>
-              <div class="settings-grid" style="margin-top: 8px;">
-                <div class="field"><label>入力シートID / URL</label><input data-setting="sheets_input_id" type="text" autocomplete="off" /></div>
-                <div class="field"><label>入力範囲</label><input data-setting="sheets_input_range" type="text" autocomplete="off" /></div>
-                <div class="field"><label>出力シートID / URL</label><input data-setting="sheets_output_id" type="text" autocomplete="off" /></div>
-                <div class="field"><label>出力範囲</label><input data-setting="sheets_output_range" type="text" autocomplete="off" /></div>
-                <div class="field"><label>進捗シート名</label><input data-setting="progress_sheet_title" type="text" autocomplete="off" /></div>
-              </div>
-            </details>
-            <details class="legacy-details">
-              <summary>公園マスタ管理（公園コード・施設コード・総面数）</summary>
-              <div id="parks-list-box" style="margin-top: 8px;"></div>
-              <div class="settings-grid" style="margin-top: 8px;">
-                <div class="field"><label>公園コード(英字)</label><input id="park-code" type="text" placeholder="例: hibiya" /></div>
-                <div class="field"><label>公園名</label><input id="park-name" type="text" placeholder="例: 日比谷" /></div>
-                <div class="field"><label>bname</label><input id="park-bname" type="text" placeholder="例: 1301010" /></div>
-                <div class="field"><label>iname</label><input id="park-iname" type="text" placeholder="例: 10100010" /></div>
-                <div class="field"><label>総面数</label><input id="park-courts" type="number" min="1" max="30" value="8" /></div>
-              </div>
-              <div style="margin-top:8px;text-align:right;">
-                <button id="park-save-btn" type="button" class="btn btn-ghost btn-sm">公園を保存 / 更新</button>
-              </div>
-            </details>
           </div>
+          <details class="legacy-details" open>
+            <summary>Google名簿・認証設定（固定名簿はここで接続）</summary>
+            <div class="settings-grid" style="margin-top: 8px;">
+              <div class="field field-with-btn">
+                <label>サービスアカウントJSON</label>
+                <input data-setting="sheets_credentials" type="text" autocomplete="off" spellcheck="false" />
+                <button id="settings-file" type="button" class="btn btn-ghost btn-sm">選択</button>
+              </div>
+              <div class="field">
+                <label>固定名簿シートID / URL</label>
+                <input data-setting="roster_sheet_id" type="text" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label>固定名簿タブ名</label>
+                <input data-setting="roster_tab_name" type="text" autocomplete="off" placeholder="例: 名簿" />
+              </div>
+            </div>
+            <div style="margin-top: 8px; text-align: right;">
+              <button id="settings-open-fixed-modal-btn" type="button" class="btn btn-ghost btn-sm">タブ一覧から固定名簿を選ぶ</button>
+            </div>
+          </details>
+          <details class="legacy-details">
+            <summary>詳細・開発者向け設定（保存先・配信元・通常は変更不要）</summary>
+            <div class="settings-grid" style="margin-top: 8px;">
+              <div class="field">
+                <label>データ保存先</label>
+                <select data-setting="storage_mode" class="input input-full">
+                  <option value="sqlite">ローカルDB (SQLite・推奨)</option>
+                  <option value="sheets">Googleスプレッドシート (旧互換)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>DBファイルパス</label>
+                <input data-setting="db_path" type="text" autocomplete="off" spellcheck="false" />
+              </div>
+              <div class="field">
+                <label>配信GitHubリポ</label>
+                <input data-setting="github_repo" type="text" autocomplete="off" spellcheck="false" />
+              </div>
+              <div class="field">
+                <label>GitHubトークン(任意)</label>
+                <input data-setting="github_token" type="password" autocomplete="off" placeholder="Privateリポ時のみ" />
+              </div>
+            </div>
+          </details>
+          <details class="legacy-details">
+            <summary>旧自動化シート設定（新運用では空欄可）</summary>
+            <div class="settings-grid" style="margin-top: 8px;">
+              <div class="field"><label>入力シートID / URL</label><input data-setting="sheets_input_id" type="text" autocomplete="off" /></div>
+              <div class="field"><label>入力範囲</label><input data-setting="sheets_input_range" type="text" autocomplete="off" /></div>
+              <div class="field"><label>出力シートID / URL</label><input data-setting="sheets_output_id" type="text" autocomplete="off" /></div>
+              <div class="field"><label>出力範囲</label><input data-setting="sheets_output_range" type="text" autocomplete="off" /></div>
+              <div class="field"><label>進捗シート名</label><input data-setting="progress_sheet_title" type="text" autocomplete="off" /></div>
+            </div>
+          </details>
+          <details class="legacy-details">
+            <summary>公園マスタ管理（公園コード・施設コード・総面数）</summary>
+            <div id="parks-list-box" style="margin-top: 8px;"></div>
+            <div class="settings-grid" style="margin-top: 8px;">
+              <div class="field"><label>公園コード(英字)</label><input id="park-code" type="text" placeholder="例: hibiya" /></div>
+              <div class="field"><label>公園名</label><input id="park-name" type="text" placeholder="例: 日比谷" /></div>
+              <div class="field"><label>サイト公園番号(bname)</label><input id="park-bname" type="text" placeholder="例: 1301010" /></div>
+              <div class="field"><label>サイト施設番号(iname)</label><input id="park-iname" type="text" placeholder="例: 10100010" /></div>
+              <div class="field"><label>総面数</label><input id="park-courts" type="number" min="1" max="30" value="8" /></div>
+            </div>
+            <div style="margin-top:8px;text-align:right;">
+              <button id="park-save-btn" type="button" class="btn btn-ghost btn-sm">公園を保存 / 更新</button>
+            </div>
+          </details>
           <div class="settings-btn-grid">
+            <button id="settings-save" type="button" class="btn btn-primary btn-sm">設定を保存</button>
             <button id="settings-check" type="button" class="btn btn-ghost btn-sm">設定チェック</button>
             <button id="settings-reset" type="button" class="btn btn-ghost btn-sm">既定に戻す</button>
-            <button id="settings-save" type="button" class="btn btn-primary btn-sm">設定を保存</button>
             <button id="db-backup-btn" type="button" class="btn btn-ghost btn-sm">DBバックアップ</button>
             <button id="db-restore-btn" type="button" class="btn btn-ghost btn-sm">DB復元</button>
             <button id="check-update-btn" type="button" class="btn btn-ghost btn-sm">更新を確認</button>
-            <button id="install-update-btn" type="button" class="btn btn-primary btn-sm">今すぐアップデート</button>
+            <button id="install-update-btn" type="button" class="btn btn-ghost btn-sm" disabled>今すぐアップデート</button>
           </div>
           <div id="update-status-box" class="muted-text" style="white-space: pre-wrap;">「更新を確認」を押すと最新バージョンを確認します。</div>
         </div>
@@ -1341,7 +1355,10 @@
   <!-- MODALS -->
   <div id="confirm-modal" class="modal-backdrop hidden">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
-      <h3 id="confirm-title">確認</h3>
+      <div class="modal-header">
+        <h2 id="confirm-title">確認</h2>
+        <button type="button" class="modal-close-x" data-modal-close="confirm-modal" aria-label="閉じる">&times;</button>
+      </div>
       <p id="confirm-intro"></p>
       <ul id="confirm-list" class="modal-list"></ul>
       <div class="modal-actions">
@@ -1353,8 +1370,11 @@
 
   <div id="counts-modal" class="modal-backdrop hidden">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="counts-modal-title">
-      <h3 id="counts-modal-title">申込数の取得範囲</h3>
-      <p>取得する時間帯を選択してください。</p>
+      <div class="modal-header">
+        <h2 id="counts-modal-title">申込数の取得範囲</h2>
+        <button type="button" class="modal-close-x" data-modal-close="counts-modal" aria-label="閉じる">&times;</button>
+      </div>
+      <p>どのタイミングの申込数を取得するか選んでください。</p>
       <div class="action-grid choice-grid">
         <button data-counts="evening" type="button" class="btn btn-ghost choice-btn">
           <span class="btn-title">夕方分のみ</span>
@@ -1365,20 +1385,22 @@
           <span class="btn-note">夜（17時・19時の両時間帯）の申込数を更新</span>
         </button>
         <button data-counts="both" type="button" class="btn btn-primary choice-btn">
-          <span class="btn-title">両方</span>
+          <span class="btn-title">両方（夕方＋夜）</span>
           <span class="btn-note">夕方と夜をまとめて更新</span>
         </button>
-        <button data-counts="cancel" type="button" class="btn btn-ghost choice-btn">
-          <span class="btn-title">キャンセル</span>
-          <span class="btn-note">実行しない</span>
-        </button>
+      </div>
+      <div class="modal-actions">
+        <button id="counts-modal-cancel" data-counts="cancel" type="button" class="btn btn-ghost">キャンセル</button>
       </div>
     </div>
   </div>
 
   <div id="detail-modal" class="modal-backdrop hidden">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="detail-modal-title">
-      <h3 id="detail-modal-title">詳細確認</h3>
+      <div class="modal-header">
+        <h2 id="detail-modal-title">詳細確認</h2>
+        <button type="button" class="modal-close-x" data-modal-close="detail-modal" aria-label="閉じる">&times;</button>
+      </div>
       <div id="detail-modal-body" class="detail-body"></div>
       <div class="modal-actions" id="detail-modal-actions">
         <button id="detail-modal-close" type="button" class="btn btn-ghost">閉じる</button>
@@ -1388,7 +1410,10 @@
 
   <div id="handoff-modal" class="modal-backdrop hidden">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="handoff-modal-title">
-      <h3 id="handoff-modal-title">③ 割り振りへ渡す内容の確認</h3>
+      <div class="modal-header">
+        <h2 id="handoff-modal-title">③ 割り振りへ渡す内容の確認</h2>
+        <button type="button" class="modal-close-x" data-modal-close="handoff-modal" aria-label="閉じる">&times;</button>
+      </div>
       <div id="handoff-modal-body" class="detail-body"></div>
       <div class="modal-actions">
         <button id="handoff-cancel-btn" type="button" class="btn btn-ghost">②へ戻る</button>
@@ -1399,11 +1424,14 @@
 
   <div id="account-modal" class="modal-backdrop hidden">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="account-modal-title">
-      <h3 id="account-modal-title">アカウント編集</h3>
+      <div class="modal-header">
+        <h2 id="account-modal-title">アカウント編集</h2>
+        <button type="button" class="modal-close-x" data-modal-close="account-modal" aria-label="閉じる">&times;</button>
+      </div>
       <div class="settings-grid">
         <div class="field"><label for="acc-form-id">会員番号</label><input id="acc-form-id" type="text" /></div>
         <div class="field"><label for="acc-form-name">名義人</label><input id="acc-form-name" type="text" /></div>
-        <div class="field"><label for="acc-form-pw">個別PW(任意)</label><input id="acc-form-pw" type="text" placeholder="空欄なら共通PW" /></div>
+        <div class="field"><label for="acc-form-pw">個別PW(任意)</label><input id="acc-form-pw" type="password" placeholder="空欄なら共通PW" /></div>
         <div class="field"><label for="acc-form-penalty">ペナルティ</label><input id="acc-form-penalty" type="text" /></div>
         <div class="field"><label for="acc-form-expiry">有効期限</label><input id="acc-form-expiry" type="text" placeholder="例: 2027/01/31" /></div>
         <div class="field"><label for="acc-form-notes">メモ</label><input id="acc-form-notes" type="text" /></div>
@@ -1424,7 +1452,10 @@
 
   <div id="fixed-roster-modal" class="modal-backdrop hidden">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="fixed-roster-modal-title">
-      <h3 id="fixed-roster-modal-title">固定名簿スプレッドシートの設定</h3>
+      <div class="modal-header">
+        <h2 id="fixed-roster-modal-title">固定名簿スプレッドシートの設定</h2>
+        <button type="button" class="modal-close-x" data-modal-close="fixed-roster-modal" aria-label="閉じる">&times;</button>
+      </div>
       <p>通年で使う名簿タブを 1 つ指定します。月が替わっても同じ固定タブを読み書きします（「担当者」列は無視します）。</p>
       <div class="settings-grid">
         <div class="field field-with-btn">
@@ -1447,8 +1478,11 @@
 
   <div id="roster-import-modal" class="modal-backdrop hidden">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="roster-import-modal-title">
-      <h3 id="roster-import-modal-title">旧月別名簿シートから取込</h3>
-      <p>旧来の月別タブ（YYYY.M）から読み込む互換機能です。通常運用では「名簿を読み込む」をご利用ください。</p>
+      <div class="modal-header">
+        <h2 id="roster-import-modal-title">旧月別名簿シートから取込</h2>
+        <button type="button" class="modal-close-x" data-modal-close="roster-import-modal" aria-label="閉じる">&times;</button>
+      </div>
+      <p>旧来の月別タブ（YYYY.M）から読み込む互換機能です。通常運用では「名簿を同期」をご利用ください。</p>
       <div class="settings-grid">
         <div class="field"><label for="roster-sheet-url">名簿シートID / URL</label><input id="roster-sheet-url" type="text" /></div>
         <div class="field"><label for="roster-tab-name">タブ名(空欄で自動)</label><input id="roster-tab-name" type="text" placeholder="例: 2027.1" /></div>
@@ -1466,7 +1500,10 @@
 
   <div id="alert-modal" class="modal-backdrop hidden">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="alert-title">
-      <h3 id="alert-title">お知らせ</h3>
+      <div class="modal-header">
+        <h2 id="alert-title">お知らせ</h2>
+        <button type="button" class="modal-close-x" data-modal-close="alert-modal" aria-label="閉じる">&times;</button>
+      </div>
       <p id="alert-message"></p>
       <div class="modal-actions">
         <button id="alert-ok" type="button" class="btn btn-primary">OK</button>
@@ -1476,7 +1513,10 @@
 
   <div id="help-modal" class="modal-backdrop hidden">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
-      <h3 id="help-modal-title">ヘルプ</h3>
+      <div class="modal-header">
+        <h2 id="help-modal-title">ヘルプ</h2>
+        <button type="button" class="modal-close-x" data-modal-close="help-modal" aria-label="閉じる">&times;</button>
+      </div>
       <div class="help-layout">
         <div id="help-list" class="help-list"></div>
         <div id="help-body" class="help-body"></div>
