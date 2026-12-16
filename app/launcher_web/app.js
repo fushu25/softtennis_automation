@@ -126,6 +126,25 @@ function setButtonPrimary(btn, isPrimary) {
   btn.classList.toggle('btn-ghost', !isPrimary);
 }
 
+function renderCollapsibleDetails(summaryText, items, asNames = false) {
+  const list = Array.isArray(items) ? items.filter(Boolean) : [];
+  if (!list.length) return '';
+  const bodyHtml = asNames
+    ? `<div class="callout-detail-names">${list.map((item) => escapeHtml(item)).join('、')}</div>`
+    : `<ul class="callout-detail-list">${list.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`;
+  return `<details class="callout-details"><summary>${escapeHtml(summaryText)}</summary>${bodyHtml}</details>`;
+}
+
+function bindGotoStepButtons(container) {
+  if (!container) return;
+  container.querySelectorAll('[data-goto-step]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tab = btn.dataset.gotoStep;
+      if (tab) switchTab(tab);
+    });
+  });
+}
+
 const modalCancelHandlers = new Map();
 
 function showModal(id, cancelHandler = null) {
@@ -1445,9 +1464,15 @@ function renderStep2(data) {
       <span>夜に温存 <strong class="tabular-nums">${sum.night_reserved_votes || 0}票</strong></span>
     `;
   }
+  const step1ZeroPending = Boolean(
+    s1.is_provisional && (s1.evening_accounts || 0) === 0 && (s1.pending_recheck || 0) > 0
+  );
   const remBadge = qs('step2-remaining-badge');
   if (remBadge) {
-    if ((sum.month_deficit || 0) > 0) {
+    if (step1ZeroPending) {
+      remBadge.className = 'ds-badge ds-badge-warn';
+      remBadge.textContent = '①確認待ち（暫定）';
+    } else if ((sum.month_deficit || 0) > 0) {
       remBadge.className = 'ds-badge ds-badge-danger';
       remBadge.textContent = `${sum.month_deficit}票不足`;
     } else {
@@ -1459,33 +1484,77 @@ function renderStep2(data) {
   // Alerts strip (same-time conflicts, provisional Step 1, Step 1 change after handoff, locked allocation impacts)
   const alertsEl = qs('step2-alerts-area');
   if (alertsEl) {
-    const msgs = [];
-    if (s1.is_provisional) {
-      msgs.push({
-        cls: 'ds-callout-warn',
-        text: `①に未確認・要確認が ${s1.pending_recheck || 0}人 残っているため、現在の人数（夕方 ${sum.evening_capacity || 0}票）は暫定です。全員確認が完了するまで③への確定は保留されます。`,
-      });
+    const boxes = [];
+    if (step1ZeroPending) {
+      boxes.push(`
+        <div class="ds-callout ds-callout-warn">
+          <div class="callout-body">
+            <div class="callout-header-row">
+              <span>①の名義確認が未完了のため（未確認・要確認 ${s1.pending_recheck}人）、現在の夕方対象者が <strong>0人（暫定）</strong> になっています。先に ① を完了すると、上限や不足の判定が正しく表示されます。</span>
+              <button type="button" class="btn btn-primary btn-sm" data-goto-step="step1">① 名義確認へ進む</button>
+            </div>
+          </div>
+        </div>`);
+    } else {
+      if (s1.is_provisional) {
+        boxes.push(`
+          <div class="ds-callout ds-callout-warn">
+            <div class="callout-body">
+              <div class="callout-header-row">
+                <span>①に未確認・要確認が ${s1.pending_recheck || 0}人 残っているため、現在の人数（夕方 ${sum.evening_capacity || 0}票）は暫定です。全員確認が完了するまで③への確定は保留されます。</span>
+                <button type="button" class="btn btn-ghost btn-sm" data-goto-step="step1">① 名義確認へ進む</button>
+              </div>
+            </div>
+          </div>`);
+      }
+      const conflicts = sum.time_slot_conflicts || [];
+      if (conflicts.length === 1) {
+        const conf = conflicts[0];
+        boxes.push(`
+          <div class="ds-callout ds-callout-danger">
+            <div class="callout-body">
+              <span>同時刻の人数の上限超過: ${escapeHtml(conf.date_label)} ${escapeHtml(conf.slot_label)} の計画合計 ${conf.planned_votes}票（${escapeHtml(conf.parks.join(' / '))}）が夕方の対象者 ${conf.limit_accounts}人 を ${conf.deficit}票 超えています。同じ公園への合算や票数の見直しを行ってください。</span>
+            </div>
+          </div>`);
+      } else if (conflicts.length >= 2) {
+        const limitAcc = conflicts[0].limit_accounts || 0;
+        const detailItems = conflicts.map(
+          (conf) => `${conf.date_label} ${conf.slot_label}: ${conf.planned_votes}票（${conf.parks.join(' / ')}） → ${conf.deficit}票超過`
+        );
+        boxes.push(`
+          <div class="ds-callout ds-callout-danger">
+            <div class="callout-body">
+              <span>同時刻の人数上限を超えている枠が ${conflicts.length}件 あります（夕方の対象者 ${limitAcc}人 を超過）。同じ公園への合算や票数の見直しを行ってください。</span>
+              ${renderCollapsibleDetails(`内訳（${conflicts.length}件）を表示`, detailItems)}
+            </div>
+          </div>`);
+      }
     }
-    (sum.time_slot_conflicts || []).forEach((conf) => {
-      msgs.push({
-        cls: 'ds-callout-danger',
-        text: `同時刻の人数の上限超過: ${conf.date_label} ${conf.slot_label} の計画合計 ${conf.planned_votes}票（${conf.parks.join(' / ')}）が夕方の対象者 ${conf.limit_accounts}人 を ${conf.deficit}票 超えています。同じ公園への合算や票数の見直しを行ってください。`,
-      });
-    });
     if (val.step1_changed_since_handoff) {
-      msgs.push({
-        cls: 'ds-callout-warn',
-        text: '前回の③への引き継ぎ後、①の利用可能者または夜の温存対象が変更されました。計画票数と「③に渡す内容を確認」を再確認してください。',
-      });
+      boxes.push(`
+        <div class="ds-callout ds-callout-warn">
+          <div class="callout-body"><span>前回の③への引き継ぎ後、①の利用可能者または夜の温存対象が変更されました。計画票数と「③に渡す内容を確認」を再確認してください。</span></div>
+        </div>`);
     }
-    (val.locked_impacts || []).forEach((imp) => {
-      msgs.push({ cls: 'ds-callout-warn', text: `固定割り振りへの影響: ${imp}` });
-    });
-    if (msgs.length) {
-      alertsEl.innerHTML = msgs
-        .map((m) => `<div class="ds-callout ${m.cls}"><span>${escapeHtml(m.text)}</span></div>`)
-        .join('');
+    const impacts = val.locked_impacts || [];
+    if (impacts.length === 1) {
+      boxes.push(`
+        <div class="ds-callout ds-callout-warn">
+          <div class="callout-body"><span>固定割り振りへの影響: ${escapeHtml(impacts[0])}</span></div>
+        </div>`);
+    } else if (impacts.length >= 2) {
+      boxes.push(`
+        <div class="ds-callout ds-callout-warn">
+          <div class="callout-body">
+            <span>固定割り振りへの影響が ${impacts.length}件 あります。</span>
+            ${renderCollapsibleDetails(`影響の内訳（${impacts.length}件）を表示`, impacts)}
+          </div>
+        </div>`);
+    }
+    if (boxes.length) {
+      alertsEl.innerHTML = boxes.join('');
       alertsEl.classList.remove('hidden');
+      bindGotoStepButtons(alertsEl);
     } else {
       alertsEl.innerHTML = '';
       alertsEl.classList.add('hidden');
@@ -1881,6 +1950,9 @@ function openHandoffModal() {
   const body = qs('handoff-modal-body');
   const commitBtn = qs('handoff-commit-btn');
 
+  const step1ZeroPending = Boolean(
+    s1.is_provisional && (s1.evening_accounts || 0) === 0 && (s1.pending_recheck || 0) > 0
+  );
   const blockers = val.blockers || [];
   const warnings = [...(val.below_desired_warnings || []).map((w) => `${w.date_label} ${w.slot_label} (${w.park_name}): 計画${w.planned_votes}票 ＜ 希望${w.desired_courts}面`), ...(val.locked_impacts || [])];
 
@@ -1907,10 +1979,36 @@ function openHandoffModal() {
     html += `<ul class="modal-list" style="margin:0;">${rowsSummary}</ul>`;
   }
   if (blockers.length) {
-    html += `<div class="ds-callout ds-callout-danger"><div><strong>③へ渡せない理由:</strong><br/>${blockers.map((b) => `・${escapeHtml(b.message)}`).join('<br/>')}</div></div>`;
+    const slotConfs = blockers.filter((b) => b.type === 'slot_conflict');
+    const monthDefs = blockers.filter((b) => b.type === 'month_deficit');
+    const otherBlockers = blockers.filter((b) => b.type !== 'slot_conflict' && b.type !== 'month_deficit');
+    const bulletItems = [];
+    const derivedMessages = [];
+    otherBlockers.forEach((b) => bulletItems.push(`<li>${escapeHtml(b.message)}</li>`));
+    if (step1ZeroPending) {
+      monthDefs.forEach((b) => derivedMessages.push(b.message));
+      slotConfs.forEach((b) => derivedMessages.push(b.message));
+    } else {
+      monthDefs.forEach((b) => bulletItems.push(`<li>${escapeHtml(b.message)}</li>`));
+      if (slotConfs.length === 1) {
+        bulletItems.push(`<li>${escapeHtml(slotConfs[0].message)}</li>`);
+      } else if (slotConfs.length >= 2) {
+        bulletItems.push(
+          `<li>同時刻の人数上限を超えている枠が ${slotConfs.length}件 あります（② 計画で調整が必要です）。${renderCollapsibleDetails(`内訳（${slotConfs.length}件）を表示`, slotConfs.map((b) => b.message))}</li>`
+        );
+      }
+    }
+    const derivedHtml = derivedMessages.length
+      ? renderCollapsibleDetails(`①未完了に伴う暫定チェック（${derivedMessages.length}件）`, derivedMessages)
+      : '';
+    html += `<div class="ds-callout ds-callout-danger"><div class="callout-body"><div class="callout-title">③へ渡せない理由</div><ul class="callout-list">${bulletItems.join('')}</ul>${derivedHtml}</div></div>`;
   }
   if (warnings.length) {
-    html += `<div class="ds-callout ds-callout-warn"><div><strong>確認事項:</strong><br/>${warnings.map((w) => `・${escapeHtml(w)}`).join('<br/>')}</div></div>`;
+    if (warnings.length >= 4) {
+      html += `<div class="ds-callout ds-callout-warn"><div class="callout-body"><div class="callout-title">確認事項（${warnings.length}件）</div><div>先頭: ${escapeHtml(warnings[0])}</div>${renderCollapsibleDetails(`すべて表示 (${warnings.length}件)`, warnings)}</div></div>`;
+    } else {
+      html += `<div class="ds-callout ds-callout-warn"><div class="callout-body"><div class="callout-title">確認事項</div><ul class="callout-list">${warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join('')}</ul></div></div>`;
+    }
   }
   if (body) body.innerHTML = html;
   if (commitBtn) commitBtn.disabled = !val.can_handoff;
@@ -2114,22 +2212,98 @@ async function runStep3Mutation(payload) {
 
 function renderStep3(data) {
   state.step3Data = data;
+  const s1 = data.step1_summary || {};
+  const hv = data.handoff_validation || {};
+  const step1ZeroPending = Boolean(
+    hv.step1_incomplete_zero_capacity || (s1.is_provisional && (s1.evening_accounts || 0) === 0 && (s1.pending_recheck || 0) > 0)
+  );
   const sub = qs('step3-subtitle');
   if (sub) {
-    sub.textContent = `${formatYmLabel(data.target_ym)} ／ 目標 ${data.demand_total || 0} 票・割当 ${data.assigned_total || 0} 票・使用人数 ${data.assigned_people_count || 0} 人（未使用 ${data.unused_people_count || 0} 人）`;
+    sub.textContent = step1ZeroPending
+      ? `${formatYmLabel(data.target_ym)} ／ 目標 ${data.demand_total || 0} 票・割当 ${data.assigned_total || 0} 票（①確認待ち・暫定）`
+      : `${formatYmLabel(data.target_ym)} ／ 目標 ${data.demand_total || 0} 票・割当 ${data.assigned_total || 0} 票・使用人数 ${data.assigned_people_count || 0} 人（未使用 ${data.unused_people_count || 0} 人）`;
   }
   if (qs('step3-total-votes')) qs('step3-total-votes').textContent = String(data.assigned_total || 0);
 
+  const renderGroupLi = (g) => {
+    const details = Array.isArray(g.details) ? g.details : [];
+    const isIneligible = g.code === 'ineligible_evening_users';
+    const hint = isIneligible ? '（「再計算プレビュー」で対象者へ振り直せます）' : '';
+    let detailHtml = '';
+    if (details.length >= 2) {
+      const label = isIneligible
+        ? `対象外の名義（${details.length}人）を表示`
+        : `内訳（${details.length}件）を表示`;
+      detailHtml = renderCollapsibleDetails(label, details, isIneligible);
+    }
+    return `<li>${escapeHtml(g.message)}${hint}${detailHtml}</li>`;
+  };
+
   const staleEl = qs('step3-stale-banner');
-  const hv = data.handoff_validation || {};
   if (staleEl) {
-    if (hv.blockers && hv.blockers.length) {
-      staleEl.innerHTML = `<div><strong>確定できない理由:</strong> ${hv.blockers.map((b) => escapeHtml(b)).join(' ／ ')}</div>`;
+    const rawGroups = Array.isArray(hv.blocker_groups) && hv.blocker_groups.length
+      ? hv.blocker_groups
+      : (hv.blockers || []).map((b) => ({ code: 'generic', message: b, count: 1, derived: false, details: [] }));
+
+    if (step1ZeroPending && rawGroups.length) {
+      const nonDerived = rawGroups.filter((g) => !g.derived && g.code !== 'step1_incomplete');
+      const derived = rawGroups.filter((g) => g.derived);
+      const summaryTags = derived.map((g) => {
+        if (g.code === 'slot_conflict') return `同時刻上限超過 ${g.count}枠`;
+        if (g.code === 'ineligible_evening_users') return `夕方対象外 ${g.count}人`;
+        if (g.code === 'month_deficit') return '月の夕方上限不足';
+        return g.message;
+      });
+      const shownTags = summaryTags.slice(0, 3).join('・');
+      const derivedSummaryLabel = summaryTags.length > 3
+        ? `①未完了による暫定チェックの内訳（${shownTags} など）`
+        : `①未完了による暫定チェックの内訳（${shownTags}）`;
+      const derivedListHtml = derived.length
+        ? `<details class="callout-details"><summary>${escapeHtml(derivedSummaryLabel)}</summary><ul class="callout-detail-list" style="margin-top:6px;">${derived.map(renderGroupLi).join('')}</ul></details>`
+        : '';
+      const nonDerivedHtml = nonDerived.length
+        ? `<ul class="callout-list">${nonDerived.map(renderGroupLi).join('')}</ul>`
+        : '';
+      staleEl.innerHTML = `
+        <div class="callout-body">
+          <div class="callout-header-row">
+            <span class="callout-title">まず ① 名義確認を完了してください</span>
+            <button type="button" class="btn btn-primary btn-sm" data-goto-step="step1">① 名義確認へ進む</button>
+          </div>
+          <div>① の未確認・要確認が ${s1.pending_recheck || 0}人 残っているため、現在の夕方対象者が <strong>0人（暫定）</strong> になっています。① を完了すると、上限超過や夕方対象外の判定が正しく更新されます。</div>
+          ${nonDerivedHtml}
+          ${derivedListHtml}
+        </div>`;
       staleEl.classList.remove('hidden');
+      bindGotoStepButtons(staleEl);
+    } else if (rawGroups.length) {
+      const step2Codes = new Set(['unselected_park', 'blank_votes', 'reconfirm_required', 'unverified_facility', 'month_deficit', 'slot_conflict', 'no_demand', 'no_events', 'zero_total_votes']);
+      let actionBtnHtml = '';
+      if (rawGroups.some((g) => g.code === 'step1_incomplete')) {
+        actionBtnHtml = '<button type="button" class="btn btn-primary btn-sm" data-goto-step="step1">① 名義確認へ進む</button>';
+      } else if (rawGroups.some((g) => step2Codes.has(g.code))) {
+        actionBtnHtml = '<button type="button" class="btn btn-ghost btn-sm" data-goto-step="plan">② 計画を開く</button>';
+      }
+      staleEl.innerHTML = `
+        <div class="callout-body">
+          <div class="callout-header-row">
+            <span class="callout-title">確定できない理由</span>
+            ${actionBtnHtml}
+          </div>
+          <ul class="callout-list">${rawGroups.map(renderGroupLi).join('')}</ul>
+        </div>`;
+      staleEl.classList.remove('hidden');
+      bindGotoStepButtons(staleEl);
     } else if (data.constraint_issues && data.constraint_issues.length) {
-      staleEl.innerHTML = `<div><strong>注意:</strong> ${data.constraint_issues.map((c) => escapeHtml(c)).join(' ／ ')}</div>`;
+      const cIssues = data.constraint_issues;
+      if (cIssues.length <= 2) {
+        staleEl.innerHTML = `<div class="callout-body"><div class="callout-title">注意</div><ul class="callout-list">${cIssues.map((c) => `<li>${escapeHtml(c)}</li>`).join('')}</ul></div>`;
+      } else {
+        staleEl.innerHTML = `<div class="callout-body"><div class="callout-title">注意（${cIssues.length}件）</div><ul class="callout-list">${cIssues.slice(0, 2).map((c) => `<li>${escapeHtml(c)}</li>`).join('')}</ul>${renderCollapsibleDetails(`ほか ${cIssues.length - 2}件を表示`, cIssues.slice(2))}</div>`;
+      }
       staleEl.classList.remove('hidden');
     } else {
+      staleEl.innerHTML = '';
       staleEl.classList.add('hidden');
     }
   }
@@ -2138,10 +2312,10 @@ function renderStep3(data) {
   if (confEl) {
     const conflicts = data.locked_conflicts || [];
     if (conflicts.length) {
-      const items = conflicts
-        .map((c) => `${escapeHtml(c.description || c.reason || '')}`)
-        .join('<br/>');
-      confEl.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;flex-wrap:wrap;"><div><strong>固定票どうし／枠との競合があります:</strong><br/>${items}</div><button id="step3-unlock-preview-btn" type="button" class="btn btn-danger btn-sm">競合固定を仮解除して再計算</button></div>`;
+      const itemsHtml = conflicts.length <= 3
+        ? `<ul class="callout-list">${conflicts.map((c) => `<li>${escapeHtml(c.description || c.reason || '')}</li>`).join('')}</ul>`
+        : `<ul class="callout-list">${conflicts.slice(0, 2).map((c) => `<li>${escapeHtml(c.description || c.reason || '')}</li>`).join('')}</ul>${renderCollapsibleDetails(`ほか ${conflicts.length - 2}件を表示`, conflicts.slice(2).map((c) => c.description || c.reason || ''))}`;
+      confEl.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;width:100%;flex-wrap:wrap;"><div class="callout-body"><div class="callout-title">固定票どうし／枠との競合があります</div>${itemsHtml}</div><button id="step3-unlock-preview-btn" type="button" class="btn btn-danger btn-sm">競合固定を仮解除して再計算</button></div>`;
       confEl.classList.remove('hidden');
       const uBtn = qs('step3-unlock-preview-btn');
       if (uBtn) {
@@ -2286,10 +2460,17 @@ function renderStep4(data) {
   const blk = qs('step4-blockers');
   if (blk) {
     const b = data.blockers || [];
-    if (b.length) {
-      blk.innerHTML = `<div>${b.map((x) => escapeHtml(x)).join('<br/>')}</div>`;
+    if (b.length >= 5) {
+      blk.innerHTML = `<div class="callout-body"><ul class="callout-list">${b.slice(0, 3).map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul>${renderCollapsibleDetails(`ほか ${b.length - 3}件を表示`, b.slice(3))}</div>`;
+      blk.classList.remove('hidden');
+    } else if (b.length >= 2) {
+      blk.innerHTML = `<div class="callout-body"><ul class="callout-list">${b.map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul></div>`;
+      blk.classList.remove('hidden');
+    } else if (b.length === 1) {
+      blk.innerHTML = `<div class="callout-body"><span>${escapeHtml(b[0])}</span></div>`;
       blk.classList.remove('hidden');
     } else {
+      blk.innerHTML = '';
       blk.classList.add('hidden');
     }
   }
@@ -2496,18 +2677,37 @@ async function loadStep5() {
 function renderStep6(data) {
   state.step6Data = data;
   const warnEl = qs('step6-warnings');
-  const allW = [
-    ...(data.step5_warnings || []),
-    ...(data.count_warnings || []),
-    ...(data.validation_errors || []),
-    ...(data.shortage_warnings || []),
-    ...(data.below_min_votes_warnings || []),
-  ];
   if (warnEl) {
-    if (allW.length) {
-      warnEl.innerHTML = `<div>${allW.map((w) => escapeHtml(w)).join('<br/>')}</div>`;
+    const itemsHtml = [];
+    (data.step5_warnings || []).forEach((w) => itemsHtml.push(`<li>${escapeHtml(w)}</li>`));
+    (data.validation_errors || []).forEach((w) => itemsHtml.push(`<li>${escapeHtml(w)}</li>`));
+
+    const countW = data.count_warnings || [];
+    if (countW.length === 1) {
+      itemsHtml.push(`<li>${escapeHtml(countW[0])}</li>`);
+    } else if (countW.length >= 2) {
+      itemsHtml.push(`<li>夜の申込数が未取得・要再取得の枠が ${countW.length}枠 あります。${renderCollapsibleDetails(`内訳（${countW.length}枠）を表示`, countW)}</li>`);
+    }
+
+    const shortageW = data.shortage_warnings || [];
+    if (shortageW.length === 1) {
+      itemsHtml.push(`<li>${escapeHtml(shortageW[0])}</li>`);
+    } else if (shortageW.length >= 2) {
+      itemsHtml.push(`<li>希望面数・推奨票数に対して不足している枠が ${shortageW.length}枠 あります。${renderCollapsibleDetails(`内訳（${shortageW.length}枠）を表示`, shortageW)}</li>`);
+    }
+
+    const belowMinW = data.below_min_votes_warnings || [];
+    if (belowMinW.length === 1) {
+      itemsHtml.push(`<li>${escapeHtml(belowMinW[0])}</li>`);
+    } else if (belowMinW.length >= 2) {
+      itemsHtml.push(`<li>3票未満の枠が ${belowMinW.length}枠 あります。${renderCollapsibleDetails(`内訳（${belowMinW.length}枠）を表示`, belowMinW)}</li>`);
+    }
+
+    if (itemsHtml.length) {
+      warnEl.innerHTML = `<div class="callout-body"><ul class="callout-list">${itemsHtml.join('')}</ul></div>`;
       warnEl.classList.remove('hidden');
     } else {
+      warnEl.innerHTML = '';
       warnEl.classList.add('hidden');
     }
   }

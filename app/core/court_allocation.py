@@ -539,18 +539,31 @@ def get_step3_state(db, target_ym=None, *, auto_init=True, today=None):
 
     # 制約違反・固定競合診断
     constraint_issues = []
+    ineligible_evening_users = []
+    duplicate_slot_issues = []
+    pref2_only_issues = []
     slot_conflicts = {}
     for a in evening_allocs + night_allocs:
         uid = a["user_id"]
         slot_conflicts.setdefault((uid, a["play_date"], int(a["slot_row"])), []).append(a)
         if str(a.get("phase") or "evening") == "evening" and uid not in evening_candidate_ids:
-            constraint_issues.append(f"{name_map.get(uid, uid)}: 現在の①対象者（夕方）に含まれていません。")
+            u_label = name_map.get(uid, uid)
+            constraint_issues.append(f"{u_label}: 現在の①対象者（夕方）に含まれていません。")
+            ineligible_evening_users.append(u_label)
     for (uid, pd, sr), grp in slot_conflicts.items():
         if len(grp) > 1:
-            constraint_issues.append(f"{name_map.get(uid, uid)}: {format_md_weekday(pd)['full_label']} {'17〜19時' if sr==5 else '19〜21時'} に重複割り振りがあります。")
+            dup_msg = f"{name_map.get(uid, uid)}: {format_md_weekday(pd)['full_label']} {'17〜19時' if sr==5 else '19〜21時'} に重複割り振りがあります。"
+            constraint_issues.append(dup_msg)
+            duplicate_slot_issues.append(dup_msg)
     for uid, prefs in ev_by_user.items():
         if 2 in prefs and 1 not in prefs and (uid, 1) not in protected_keys:
-            constraint_issues.append(f"{name_map.get(uid, uid)}: 第1希望が空のまま第2希望だけが割り振られています。")
+            p2_msg = f"{name_map.get(uid, uid)}: 第1希望が空のまま第2希望だけが割り振られています。"
+            constraint_issues.append(p2_msg)
+            pref2_only_issues.append(p2_msg)
+
+    ineligible_evening_users = list(dict.fromkeys(ineligible_evening_users))
+    duplicate_slot_issues = list(dict.fromkeys(duplicate_slot_issues))
+    pref2_only_issues = list(dict.fromkeys(pref2_only_issues))
 
     conflict_candidates = []
     if shortage_total > 0:
@@ -564,19 +577,116 @@ def get_step3_state(db, target_ym=None, *, auto_init=True, today=None):
 
     # ④引き渡し可否チェック
     blockers = []
+    blocker_groups = []
+    is_step1_zero_provisional = bool(step1["stage"] != "ready_for_step2" and len(evening_candidates) == 0)
     if step1["stage"] != "ready_for_step2":
-        blockers.append("① 有効アカウント確認で全員確認・夜の温存分決定が完了していません。")
+        msg = "① 有効アカウント確認で全員確認・夜の温存分決定が完了していません。"
+        blockers.append(msg)
+        blocker_groups.append({
+            "code": "step1_incomplete",
+            "message": msg,
+            "count": 1,
+            "derived": False,
+            "details": [],
+        })
     s2_blockers = [b for b in step2["handoff_validation"]["blockers"] if b["type"] not in {"step1_incomplete", "step1_zero", "step1_reserve"}]
     for b in s2_blockers:
         blockers.append(b["message"])
+    slot_confs = [b for b in s2_blockers if b.get("type") == "slot_conflict"]
+    month_defs = [b for b in s2_blockers if b.get("type") == "month_deficit"]
+    other_s2 = [b for b in s2_blockers if b.get("type") not in {"slot_conflict", "month_deficit"}]
+    for b in other_s2:
+        blocker_groups.append({
+            "code": b.get("type", "step2"),
+            "message": b["message"],
+            "count": 1,
+            "derived": False,
+            "details": [],
+        })
+    for b in month_defs:
+        blocker_groups.append({
+            "code": "month_deficit",
+            "message": b["message"],
+            "count": 1,
+            "derived": is_step1_zero_provisional,
+            "details": [],
+        })
+    if slot_confs:
+        blocker_groups.append({
+            "code": "slot_conflict",
+            "message": slot_confs[0]["message"] if len(slot_confs) == 1 else f"同時刻の人数上限を超えている枠が {len(slot_confs)}件 あります（② 計画で調整が必要です）。",
+            "count": len(slot_confs),
+            "derived": is_step1_zero_provisional,
+            "details": [b["message"] for b in slot_confs],
+        })
     if demand_total == 0:
-        blockers.append("② で確定した夕方の計画票が1票以上ありません。")
+        msg = "② で確定した夕方の計画票が1票以上ありません。"
+        blockers.append(msg)
+        blocker_groups.append({
+            "code": "no_demand",
+            "message": msg,
+            "count": 1,
+            "derived": False,
+            "details": [],
+        })
     if shortage_total > 0 or surplus_total > 0 or orphaned_slot_count > 0:
-        blockers.append("日時・公園ごとの割当と計画票に過不足または無効な枠が残っています。")
+        msg = "日時・公園ごとの割当と計画票に過不足または無効な枠が残っています。"
+        blockers.append(msg)
+        blocker_groups.append({
+            "code": "slot_mismatch",
+            "message": msg,
+            "count": 1,
+            "derived": False,
+            "details": [],
+        })
     if constraint_issues:
         blockers.extend(list(dict.fromkeys(constraint_issues)))
+    if ineligible_evening_users:
+        blocker_groups.append({
+            "code": "ineligible_evening_users",
+            "message": (
+                f"{ineligible_evening_users[0]}: 現在の①対象者（夕方）に含まれていません。"
+                if len(ineligible_evening_users) == 1
+                else f"現在の①対象者（夕方）に含まれていない名義の割り振りが {len(ineligible_evening_users)}人分 あります。"
+            ),
+            "count": len(ineligible_evening_users),
+            "derived": is_step1_zero_provisional,
+            "details": ineligible_evening_users,
+        })
+    if duplicate_slot_issues:
+        blocker_groups.append({
+            "code": "duplicate_slot",
+            "message": (
+                duplicate_slot_issues[0]
+                if len(duplicate_slot_issues) == 1
+                else f"同じ日時への重複割り振りが {len(duplicate_slot_issues)}件 あります。"
+            ),
+            "count": len(duplicate_slot_issues),
+            "derived": False,
+            "details": duplicate_slot_issues,
+        })
+    if pref2_only_issues:
+        blocker_groups.append({
+            "code": "pref2_without_pref1",
+            "message": (
+                pref2_only_issues[0]
+                if len(pref2_only_issues) == 1
+                else f"第1希望が空のまま第2希望だけが割り振られている名義が {len(pref2_only_issues)}人 あります。"
+            ),
+            "count": len(pref2_only_issues),
+            "derived": False,
+            "details": pref2_only_issues,
+        })
     if unknown_keys:
-        blockers.append("送信結果不明の票が残っているため、先に⑤で申込一覧を再照合してください。")
+        msg = "送信結果不明の票が残っているため、先に⑤で申込一覧を再照合してください。"
+        blockers.append(msg)
+        blocker_groups.append({
+            "code": "unknown_ops",
+            "message": msg,
+            "count": 1,
+            "derived": False,
+            "details": [],
+        })
 
     locked_count = sum(1 for a in evening_allocs if bool(int(a.get("locked", 0) or 0)))
     handoff_raw = {}
@@ -605,6 +715,8 @@ def get_step3_state(db, target_ym=None, *, auto_init=True, today=None):
         "handoff_validation": {
             "can_handoff": len(blockers) == 0,
             "blockers": blockers,
+            "blocker_groups": blocker_groups,
+            "step1_incomplete_zero_capacity": is_step1_zero_provisional,
             "committed_version": int(plan.get("alloc_version") or 0),
             "last_handoff": handoff_raw or None,
         },

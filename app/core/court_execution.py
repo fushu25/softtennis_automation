@@ -184,7 +184,16 @@ def _check_step3_staleness(plan, step3):
         if handoff.get("plan_version") and live_pv and int(handoff["plan_version"]) != live_pv:
             stale_reasons.append("Step ②の計画内容（日付・公園・必要票数）が確定後に変更されました。")
         hv = step3.get("handoff_validation") or {}
-        if hv.get("blockers"):
+        groups = hv.get("blocker_groups")
+        if isinstance(groups, list) and groups:
+            zero_cap = bool(hv.get("step1_incomplete_zero_capacity"))
+            for g in groups:
+                if zero_cap and g.get("derived"):
+                    continue
+                msg = str(g.get("message") or "").strip()
+                if msg and msg not in stale_reasons:
+                    stale_reasons.append(msg)
+        elif hv.get("blockers"):
             for b in hv["blockers"]:
                 if b not in stale_reasons:
                     stale_reasons.append(b)

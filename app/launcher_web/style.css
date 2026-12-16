@@ -627,6 +627,72 @@ body {
   gap: 8px;
 }
 
+.callout-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.callout-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.callout-title {
+  font-weight: 700;
+}
+
+.callout-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.callout-details {
+  margin-top: 2px;
+}
+
+.callout-details > summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: var(--text-xs);
+  user-select: none;
+  opacity: 0.92;
+}
+
+.callout-details > summary:hover {
+  text-decoration: underline;
+}
+
+.callout-detail-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  max-height: 200px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--text-xs);
+}
+
+.callout-detail-names {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.55);
+  max-height: 160px;
+  overflow-y: auto;
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+
 .step2-legend-row {
   display: flex;
   align-items: center;
