@@ -45,7 +45,10 @@ const state = {
   writebackData: null,
   updateInfo: null,
   lastFocusedBeforeModal: null,
-  lastToolLaunch: null,
+  lastToolContext: null,
+  runBannerVisible: false,
+  lastProgressText: '完了件数: 0 / 0',
+  lastRunError: false,
 };
 
 const qs = (id) => document.getElementById(id);
@@ -54,6 +57,11 @@ const qsa = (selector) => Array.from(document.querySelectorAll(selector));
 const statusDot = qs('status-dot');
 const statusText = qs('status-text');
 const statusMeta = qs('status-meta');
+const inlineRunBanner = qs('inline-run-banner');
+const inlineLogPreview = qs('inline-log-preview');
+const inlineStopBtn = qs('inline-stop-btn');
+const inlineRunDismissBtn = qs('inline-run-dismiss-btn');
+const logModalStatus = qs('log-modal-status');
 const headerStatusText = qs('header-status-text');
 const runtimeRunStrip = qs('runtime-run-strip');
 const progressBar = qs('progress-bar');
@@ -200,7 +208,6 @@ const RETURN_TAB_LABELS = {
   step9: '⑨へ戻る',
   step10: '⑩へ戻る',
   step11: '⑪へ戻る',
-  run: '実行・ログへ戻る',
   results: '結果一覧へ戻る',
 };
 
@@ -220,43 +227,31 @@ const STEP_TITLE_LABELS = {
 
 const CIRCLED_STEPS = ['', '①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩', '⑪'];
 
-function renderRunReturnBanner() {
-  const banner = qs('run-return-banner');
-  if (!banner) return;
-  const launch = state.lastToolLaunch;
-  if (!launch || !launch.tab) {
-    banner.classList.add('hidden');
-    banner.innerHTML = '';
-    return;
+function updateLogModalStatus() {
+  if (!logModalStatus) return;
+  const toolSuffix = state.activeTool ? `（${state.activeTool}）` : '';
+  logModalStatus.textContent = `${state.statusText || '待機中'}${toolSuffix} — ${state.lastProgressText || '完了件数: 0 / 0'}`;
+}
+
+function openLogModal() {
+  updateLogModalStatus();
+  showModal('log-modal');
+  if (logContainer) {
+    setTimeout(() => {
+      logContainer.scrollTop = logContainer.scrollHeight;
+    }, 0);
   }
-  const label = launch.label || STEP_TITLE_LABELS[launch.tab] || '元の工程';
-  let cls = 'ds-callout ds-callout-info';
-  let msg = `「${label}」からツールを実行中です。完了後、右のボタンで元の画面へ戻れます。`;
-  let btnCls = 'btn btn-ghost btn-sm';
-  if (launch.finished) {
-    if (launch.returnCode === 0) {
-      cls = 'ds-callout ds-callout-ok';
-      msg = `完了しました。「${label}」へ戻って次の操作を進めてください。`;
-      btnCls = 'btn btn-primary btn-sm';
-    } else {
-      cls = 'ds-callout ds-callout-warn';
-      msg = `実行が中断または終了しました。ログを確認のうえ「${label}」へ戻ってください。`;
-      btnCls = 'btn btn-ghost btn-sm';
-    }
-  }
-  banner.className = cls;
-  banner.innerHTML = `<span>${escapeHtml(msg)}</span><button id="run-return-step-btn" type="button" class="${btnCls}" style="flex-shrink:0;">← ${escapeHtml(label)}へ戻る</button>`;
-  const rBtn = qs('run-return-step-btn');
-  if (rBtn) {
-    rBtn.addEventListener('click', () => {
-      const targetTab = launch.tab;
-      if (launch.finished) {
-        state.lastToolLaunch = null;
-        renderRunReturnBanner();
-      }
-      switchTab(targetTab);
-    });
-  }
+}
+
+function syncInlineRunBanner() {
+  if (!inlineRunBanner) return;
+  inlineRunBanner.classList.toggle('hidden', !state.runBannerVisible);
+  inlineRunBanner.classList.toggle('is-running', Boolean(state.running));
+  inlineRunBanner.classList.toggle('is-done', !state.running && !state.lastRunError);
+  inlineRunBanner.classList.toggle('is-error', !state.running && Boolean(state.lastRunError));
+  if (inlineStopBtn) inlineStopBtn.classList.toggle('hidden', !state.running);
+  if (inlineRunDismissBtn) inlineRunDismissBtn.classList.toggle('hidden', Boolean(state.running));
+  if (statusDot) statusDot.classList.toggle('is-running', Boolean(state.running));
 }
 
 function renderReturnBanner() {
@@ -335,6 +330,10 @@ function switchAccountTab(tabName) {
 }
 
 function switchTab(tabName) {
+  if (tabName === 'run') {
+    openLogModal();
+    return;
+  }
   if (tabName === 'settings') {
     switchWorkspace('settings');
     return;
@@ -361,7 +360,6 @@ function switchTab(tabName) {
   qsa('#workspace-monthly .tab-panel').forEach((panel) => {
     panel.classList.toggle('active', panel.id === `tab-${tabName}`);
   });
-  if (tabName === 'run') renderRunReturnBanner();
   if (tabName !== prevTab) {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }
@@ -384,14 +382,14 @@ function switchTab(tabName) {
 function renderStatusMeta() {
   if (!statusMeta) return;
   if (state.running && state.activeTool) {
-    statusMeta.textContent = `${state.activeTool} を実行しています。ログと完了件数を確認できます。`;
+    statusMeta.textContent = `${state.activeTool} をこの画面のまま実行中です`;
     return;
   }
   if (state.activeTool) {
-    statusMeta.textContent = `前回実行: ${state.activeTool}`;
+    statusMeta.textContent = `対象: ${state.activeTool}`;
     return;
   }
-  statusMeta.textContent = 'ツールを選択して開始してください。';
+  statusMeta.textContent = '';
 }
 
 function setStatus({ text, state: statusState }) {
@@ -406,31 +404,34 @@ function setStatus({ text, state: statusState }) {
   };
   if (statusDot) statusDot.style.background = colorMap[statusState] || 'var(--brand)';
   renderStatusMeta();
+  updateLogModalStatus();
 }
 
 function setProgress({ countsText, percent }) {
-  if (progressCount) progressCount.textContent = countsText;
+  state.lastProgressText = countsText || '完了件数: 0 / 0';
+  if (progressCount) progressCount.textContent = state.lastProgressText;
   if (progressBar) progressBar.style.width = `${percent}%`;
+  updateLogModalStatus();
 }
 
 function setRunning({ running, activeTool }) {
   state.running = running;
   state.activeTool = activeTool;
+  if (running) {
+    state.runBannerVisible = true;
+    state.lastRunError = false;
+  }
   if (runtimeRunStrip) {
     runtimeRunStrip.classList.toggle('hidden', !running);
   }
   if (headerStatusText) {
     headerStatusText.textContent = running ? `実行中: ${activeTool || 'ツール'}` : '待機中';
   }
-  qsa('.tool-btn').forEach((btn) => {
-    btn.disabled = running;
-    const isTarget = btn.dataset.name === activeTool;
-    btn.classList.toggle('active', running && isTarget);
-    btn.classList.toggle('recent', !running && isTarget);
-  });
   if (stopBtn) stopBtn.disabled = !running;
   if (forceStopBtn) forceStopBtn.disabled = !running;
   renderStatusMeta();
+  syncInlineRunBanner();
+  updateLogModalStatus();
 }
 
 function appendLog(text) {
@@ -438,8 +439,10 @@ function appendLog(text) {
   const lines = text.replace(/\r/g, '').split('\n');
   const timeRegex = /^\[(\d{2}:\d{2}:\d{2})\]\s*/;
   const msRegex = /\b\d+(?:\.\d+)?ms\b/g;
+  let latestPreview = '';
   lines.forEach((line, index) => {
     if (!line && index === lines.length - 1) return;
+    if (line.trim()) latestPreview = line.trim();
     const lineEl = document.createElement('div');
     lineEl.className = 'log-line';
     if (/(エラー|ERROR|Error|Exception|Traceback)/i.test(line)) lineEl.classList.add('is-error');
@@ -465,16 +468,21 @@ function appendLog(text) {
     }
     logLines.appendChild(lineEl);
   });
+  if (latestPreview && inlineLogPreview) {
+    inlineLogPreview.textContent = latestPreview;
+  }
   logContainer.scrollTop = logContainer.scrollHeight;
 }
 
 function clearLog() {
   if (logLines) logLines.innerHTML = '';
+  if (inlineLogPreview) inlineLogPreview.textContent = '';
 }
 
 async function onToolFinished(payload) {
   const filename = payload && payload.filename ? payload.filename : '';
   const returnCode = payload && typeof payload.returnCode === 'number' ? payload.returnCode : 0;
+  state.lastRunError = returnCode !== 0;
   const runYm = (payload && payload.targetYm) || state.targetYm;
   const isCurrentYm = runYm === state.targetYm;
   const allocPhase = payload && payload.allocPhase ? payload.allocPhase : '';
@@ -503,7 +511,7 @@ async function onToolFinished(payload) {
       await loadStep7();
     }
   } else if (filename === 'tools/申し込み内容確認.py') {
-    const launchedFromStep7 = Boolean(state.lastToolLaunch && state.lastToolLaunch.tab === 'step7');
+    const launchedFromStep7 = Boolean(state.lastToolContext && state.lastToolContext.tab === 'step7');
     const isNightReconcile =
       allocPhase === 'night' ||
       state.activeTab === 'step7' ||
@@ -538,15 +546,13 @@ async function onToolFinished(payload) {
       } catch (_) {}
     }
     if (isCurrentYm) await loadStep11();
-  } else if (filename) {
-    if (isCurrentYm) await loadResults();
+  }
+  if (isCurrentYm && state.activeTab === 'results') {
+    await loadResults();
   }
   await loadMonthlyResumeSummary();
-  if (state.lastToolLaunch && (!filename || state.lastToolLaunch.filename === filename)) {
-    state.lastToolLaunch.finished = true;
-    state.lastToolLaunch.returnCode = returnCode;
-    renderRunReturnBanner();
-  }
+  syncInlineRunBanner();
+  updateLogModalStatus();
 }
 
 window.launcher = {
@@ -671,13 +677,13 @@ async function showCounts(preferredMode = 'evening') {
 function currentRunOptions(extraOptions = {}) {
   return {
     target_ym: state.targetYm,
-    alloc_phase: qs('alloc-phase-select') ? qs('alloc-phase-select').value : 'all',
+    alloc_phase: 'all',
     confirm_win_mode: qs('confirm-win-mode-select') ? qs('confirm-win-mode-select').value : 'capture',
     ...extraOptions,
   };
 }
 
-async function handleToolClick(tool, switchToRunTab = false, extraOptions = {}) {
+async function handleToolClick(tool, _switchToRunTab = false, extraOptions = {}) {
   if (state.running) {
     await showAlert('実行中', '既に実行中です。完了までお待ちください。');
     return;
@@ -689,9 +695,6 @@ async function handleToolClick(tool, switchToRunTab = false, extraOptions = {}) 
     if (!countsMode) return;
   }
   const options = currentRunOptions(runExtra);
-  if (runExtra.alloc_phase && qs('alloc-phase-select')) {
-    qs('alloc-phase-select').value = runExtra.alloc_phase;
-  }
   if (runExtra.confirm_win_mode && qs('confirm-win-mode-select')) {
     qs('confirm-win-mode-select').value = runExtra.confirm_win_mode;
   }
@@ -702,26 +705,24 @@ async function handleToolClick(tool, switchToRunTab = false, extraOptions = {}) 
   }
   const confirmed = await showConfirm('実行確認', prep.summary, '以下の内容で実行しますか？');
   if (!confirmed) return;
-  if (switchToRunTab && state.activeWorkspace === 'monthly' && state.activeTab && state.activeTab !== 'run') {
-    state.lastToolLaunch = {
-      tab: state.activeTab,
-      label: STEP_TITLE_LABELS[state.activeTab] || state.activeTab,
-      filename: tool.filename,
-      finished: false,
-      returnCode: 0,
-    };
-  }
+  state.lastToolContext = {
+    workspace: state.activeWorkspace,
+    tab: state.activeTab,
+    filename: tool.filename,
+    toolName: tool.name,
+  };
   const result = await window.pywebview.api.run_tool(tool.filename, countsMode, options);
   if (!result.ok) {
-    state.lastToolLaunch = null;
-    renderRunReturnBanner();
+    state.lastToolContext = null;
     await showAlert(result.title || 'エラー', result.message || '実行できませんでした。');
     return;
   }
-  if (switchToRunTab) {
-    switchTab('run');
-    renderRunReturnBanner();
+  state.runBannerVisible = true;
+  state.lastRunError = false;
+  if (inlineLogPreview) {
+    inlineLogPreview.textContent = `${tool.name} を開始しています...`;
   }
+  syncInlineRunBanner();
 }
 
 async function startLimitVerification(userIds = [], scope = 'monthly_step1') {
@@ -1674,6 +1675,42 @@ function renderStep2(data) {
   // Event cards
   const eventsContainer = qs('step2-events-container');
   const events = data.events || [];
+  const hasEvents = events.length > 0;
+  let hasAnyFetchedCount = false;
+  let hasRecFillable = false;
+  events.forEach((ev) => {
+    ['5', '6'].forEach((srStr) => {
+      const slot = ev.slots && ev.slots[srStr];
+      if (!slot || Number(slot.effective_desired_courts || 0) <= 0) return;
+      const cmps = slot.comparisons || {};
+      if (Object.values(cmps).some((cmp) => cmp && cmp.status === 'ok')) {
+        hasAnyFetchedCount = true;
+      }
+      if (
+        ev.selected_park_code &&
+        (!slot.is_merged || slot.is_merge_primary) &&
+        (slot.planned_votes === null || slot.planned_votes === undefined) &&
+        cmps[ev.selected_park_code] &&
+        cmps[ev.selected_park_code].status === 'ok'
+      ) {
+        hasRecFillable = true;
+      }
+    });
+  });
+  const step2Primary = !hasEvents
+    ? 'bulk_add'
+    : !hasAnyFetchedCount && (sum.blank_slot_count || 0) > 0
+      ? 'fetch'
+      : hasRecFillable
+        ? 'apply_rec'
+        : val.can_handoff
+          ? 'handoff'
+          : null;
+  setButtonPrimary(qs('day-add-wed-fri-btn'), step2Primary === 'bulk_add');
+  setButtonPrimary(qs('plan-fetch-counts-btn'), step2Primary === 'fetch');
+  setButtonPrimary(qs('plan-apply-rec-btn'), step2Primary === 'apply_rec');
+  setButtonPrimary(qs('step2-handoff-btn'), step2Primary === 'handoff');
+  setButtonPrimary(qs('step2-handoff-footer-btn'), step2Primary === 'handoff');
   if (eventsContainer) {
     if (!events.length) {
       eventsContainer.innerHTML = `
@@ -2657,9 +2694,8 @@ function renderStep5(data) {
   state.step5Data = data;
   const s = data.summary || {};
   const canStep6 = Boolean(data.can_proceed_to_step6);
-  const needsFetch = (s.total_planned || 0) > 0 && (s.matched_count || 0) === 0 && (s.missing_count || 0) === 0;
-  setButtonPrimary(qs('step5-run-tool-btn'), !canStep6 && needsFetch);
-  setButtonPrimary(qs('step5-reconcile-btn'), !canStep6 && !needsFetch);
+  setButtonPrimary(qs('step5-run-tool-btn'), !canStep6);
+  setButtonPrimary(qs('step5-reconcile-btn'), false);
   setButtonPrimary(qs('step5-goto-step6-btn'), canStep6);
   if (qs('step5-goto-step6-btn')) {
     qs('step5-goto-step6-btn').disabled = !canStep6 && (s.total_planned || 0) > 0;
@@ -3076,9 +3112,8 @@ function renderStep8(data) {
   state.step8Data = data;
   const s = data.summary || {};
   const canStep9 = Boolean(data.can_proceed_to_step9) && (s.unconfirmed_count || 0) === 0;
-  const needsFetch = (s.total_checked || 0) === 0 || (s.unconfirmed_count || 0) > 0;
-  setButtonPrimary(qs('step8-run-elect-btn'), !canStep9 && needsFetch);
-  setButtonPrimary(qs('step8-reconcile-btn'), !canStep9 && !needsFetch);
+  setButtonPrimary(qs('step8-run-elect-btn'), !canStep9);
+  setButtonPrimary(qs('step8-reconcile-btn'), false);
   setButtonPrimary(qs('step8-next-btn'), canStep9);
   if (qs('step8-next-btn')) {
     qs('step8-next-btn').disabled = !canStep9 && (s.won_count || 0) === 0;
@@ -3105,7 +3140,7 @@ function renderStep8(data) {
   if (!tbody) return;
   const rows = data.outcomes || [];
   if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="5" class="muted-text" style="text-align:center;padding:20px;">「当落を取り込み照合」を押すと最終申込みの当落が表示されます。</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="5" class="muted-text" style="text-align:center;padding:20px;">「当落結果を取得して照合」を押すと最終申込みの当落が表示されます。</td></tr>';
     return;
   }
   const stMap = {
@@ -3726,6 +3761,11 @@ async function applyTargetYm(newYm) {
     state.step1ListOpen = null;
     state.step2FormMode = null;
     state.step2EditingEventId = null;
+    state.lastToolContext = null;
+    if (!state.running) {
+      state.runBannerVisible = false;
+      syncInlineRunBanner();
+    }
     populateYearMonthControls(state.targetYm);
     await loadAccountWorkspaceSummary();
     await loadMonthlyResumeSummary();
@@ -3743,40 +3783,6 @@ async function shiftTargetMonth(delta) {
 async function init() {
   const tools = await window.pywebview.api.get_tools();
   state.tools = tools;
-  const list = qs('tool-list');
-  if (list) {
-    list.innerHTML = '';
-    tools.forEach((tool) => {
-      const row = document.createElement('div');
-      row.className = 'tool-row';
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'tool-btn';
-      const title = document.createElement('span');
-      title.className = 'tool-name';
-      title.textContent = tool.name;
-      const description = document.createElement('span');
-      description.className = 'tool-description';
-      description.textContent = tool.description || 'このツールを実行します。';
-      btn.appendChild(title);
-      btn.appendChild(description);
-      btn.dataset.name = tool.name;
-      btn.onclick = () => handleToolClick(tool, false);
-
-      const info = document.createElement('button');
-      info.type = 'button';
-      info.className = 'tool-info';
-      info.textContent = '?';
-      info.setAttribute('aria-label', `${tool.name} のヘルプ`);
-      info.onclick = (event) => {
-        event.stopPropagation();
-        openHelp(tool.name);
-      };
-      row.appendChild(btn);
-      row.appendChild(info);
-      list.appendChild(row);
-    });
-  }
 
   const initial = await window.pywebview.api.get_initial_state();
   state.targetYm = initial.targetYm || '';
@@ -3803,12 +3809,26 @@ async function init() {
 }
 
 // === EVENT LISTENERS ===
+document.addEventListener('click', (e) => {
+  const target = e.target instanceof Element ? e.target : null;
+  qsa('details.more-actions-menu[open]').forEach((menu) => {
+    if (!target || !menu.contains(target) || target.closest('.more-actions-popover button')) {
+      menu.open = false;
+    }
+  });
+});
+
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     const visibleModals = qsa('.modal-backdrop:not(.hidden)');
     if (visibleModals.length) {
       const topModal = visibleModals.find((el) => el.classList.contains('is-top')) || visibleModals[visibleModals.length - 1];
       hideModal(topModal.id, { invokeCancel: true });
+      return;
+    }
+    const openMenus = qsa('details.more-actions-menu[open]');
+    if (openMenus.length) {
+      openMenus.forEach((menu) => { menu.open = false; });
       return;
     }
     if (state.activeWorkspace === 'settings') {
@@ -3823,6 +3843,32 @@ qsa('[data-modal-close]').forEach((btn) => {
     if (targetId) hideModal(targetId, { invokeCancel: true });
   });
 });
+
+if (qs('open-log-btn')) {
+  qs('open-log-btn').addEventListener('click', () => openLogModal());
+}
+if (qs('inline-open-log-btn')) {
+  qs('inline-open-log-btn').addEventListener('click', () => openLogModal());
+}
+if (qs('log-modal-close-btn')) {
+  qs('log-modal-close-btn').addEventListener('click', () => hideModal('log-modal'));
+}
+if (inlineRunDismissBtn) {
+  inlineRunDismissBtn.addEventListener('click', () => {
+    if (state.running) return;
+    state.runBannerVisible = false;
+    syncInlineRunBanner();
+  });
+}
+if (inlineStopBtn) {
+  inlineStopBtn.addEventListener('click', async () => {
+    const confirmed = await showConfirm('停止', ['現在実行中のツールを停止しますか？']);
+    if (!confirmed) return;
+    inlineStopBtn.disabled = true;
+    await window.pywebview.api.stop_current_run();
+    inlineStopBtn.disabled = false;
+  });
+}
 
 if (qs('open-help-btn')) {
   qs('open-help-btn').addEventListener('click', () => openHelp());
@@ -3854,7 +3900,7 @@ qs('open-settings-btn').addEventListener('click', () => switchWorkspace('setting
 qs('settings-back-btn').addEventListener('click', () => {
   switchWorkspace(state.prevWorkspace && state.prevWorkspace !== 'settings' ? state.prevWorkspace : 'monthly');
 });
-qs('header-goto-run-btn').addEventListener('click', () => switchTab('run'));
+qs('header-goto-run-btn').addEventListener('click', () => openLogModal());
 qs('header-stop-btn').addEventListener('click', async () => {
   const confirmed = await showConfirm('停止', ['現在実行中のツールを停止しますか？']);
   if (!confirmed) return;
@@ -4202,6 +4248,9 @@ qs('step2-unresolved-btn').addEventListener('click', () => {
 });
 
 qs('step2-handoff-btn').addEventListener('click', () => openHandoffModal());
+if (qs('step2-handoff-footer-btn')) {
+  qs('step2-handoff-footer-btn').addEventListener('click', () => openHandoffModal());
+}
 qs('handoff-cancel-btn').addEventListener('click', () => hideModal('handoff-modal'));
 qs('handoff-commit-btn').addEventListener('click', async () => {
   const res = await window.pywebview.api.commit_step2_handoff(state.targetYm);
@@ -4651,8 +4700,7 @@ if (workersInput) {
     }
   });
 }
-qs('help-btn').addEventListener('click', () => openHelp());
-qs('help-close').addEventListener('click', () => hideModal('help-modal'));
+if (qs('help-close')) qs('help-close').addEventListener('click', () => hideModal('help-modal'));
 bindClick('demo-reset-btn', async () => {
   const ok = await showConfirm(
     '仮データのリセット',
@@ -4674,8 +4722,11 @@ bindClick('demo-reset-btn', async () => {
   state.step3EditingTicket = null;
   state.step3Preview = null;
   state.step10Drafts = {};
-  state.lastToolLaunch = null;
-  renderRunReturnBanner();
+  state.lastToolContext = null;
+  if (!state.running) {
+    state.runBannerVisible = false;
+    syncInlineRunBanner();
+  }
   await loadAccountWorkspaceSummary();
   await loadRosterAccounts();
   await loadStep1();

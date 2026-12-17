@@ -356,6 +356,60 @@ body {
   overflow: hidden;
 }
 
+.ledger-card.has-popover {
+  overflow: visible;
+}
+
+.ledger-card.has-popover > .ledger-card-header {
+  border-top-left-radius: var(--radius-lg);
+  border-top-right-radius: var(--radius-lg);
+}
+
+.ledger-card.has-popover > .table-wrap-clean {
+  border-bottom-left-radius: var(--radius-lg);
+  border-bottom-right-radius: var(--radius-lg);
+}
+
+.more-actions-menu {
+  position: relative;
+}
+
+.more-actions-menu > summary {
+  list-style: none;
+  user-select: none;
+}
+
+.more-actions-menu > summary::-webkit-details-marker {
+  display: none;
+}
+
+.more-actions-menu > summary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.more-actions-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 40;
+  min-width: 204px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+}
+
+.more-actions-popover .btn {
+  width: 100%;
+  justify-content: flex-start;
+  white-space: nowrap;
+}
+
 .ledger-card.card-pad {
   padding: 16px 20px;
 }
@@ -724,6 +778,12 @@ body {
   line-height: 1.6;
 }
 
+.step2-action-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .step2-legend-row {
   display: flex;
   align-items: center;
@@ -732,10 +792,15 @@ body {
   flex-wrap: wrap;
 }
 
-.step2-legend-left {
+.step2-legend-subline {
+  line-height: 1.45;
+}
+
+.step3-view-bar {
   display: flex;
   align-items: center;
-  gap: 14px;
+  justify-content: space-between;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
@@ -1125,25 +1190,71 @@ label {
   color: var(--text-secondary);
 }
 
-/* Alloc / Run / Settings Grids & Light Log */
+/* Inline Run Banner & Log Modal */
+.inline-run-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  margin-bottom: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+}
+
+.inline-run-banner.is-running {
+  border-color: var(--warning-border);
+}
+
+.inline-run-banner.is-done {
+  border-color: var(--success-border);
+}
+
+.inline-run-banner.is-error {
+  border-color: var(--danger-border);
+}
+
+.inline-run-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.inline-run-left,
+.inline-run-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.inline-run-title {
+  font-size: var(--text-body);
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.inline-log-preview {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.inline-log-preview:empty {
+  display: none;
+}
+
+/* Alloc / Settings Grids & Light Log */
 .split-alloc {
   display: grid;
   grid-template-columns: minmax(300px, 400px) minmax(0, 1fr);
   gap: 16px;
-}
-
-.grid {
-  display: grid;
-  grid-template-columns: minmax(290px, 340px) minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
-}
-
-.left,
-.right {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
 }
 
 .row {
@@ -1160,81 +1271,10 @@ label {
   flex-wrap: wrap;
 }
 
-.run-settings-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.run-settings-stack .row label {
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.tool-list {
-  display: grid;
-  gap: 8px;
-}
-
-.tool-row {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 8px;
-  align-items: center;
-}
-
-.tool-btn {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 8px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  text-align: left;
-  cursor: pointer;
-}
-
-.tool-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
-  border-color: var(--border-strong);
-}
-
-.tool-btn.active {
-  background: var(--brand-soft);
-  border-color: var(--brand);
-  color: var(--brand);
-}
-
-.tool-name {
-  font-size: var(--text-sm);
-  font-weight: 700;
-}
-
-.tool-description {
-  font-size: var(--text-xs);
-  color: var(--text-secondary);
-}
-
-.tool-info {
-  width: 30px;
-  height: 30px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
 .action-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
-}
-
-.operation-grid .btn:last-child {
-  grid-column: 1 / -1;
 }
 
 .choice-grid {
@@ -1261,30 +1301,9 @@ label {
   opacity: 0.85;
 }
 
-.status-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 4px;
-}
-
-.status-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: var(--text-md);
-  font-weight: 700;
-}
-
 .status-count {
   font-size: var(--text-sm);
   color: var(--text-secondary);
-}
-
-.status-meta {
-  font-size: var(--text-sm);
-  color: var(--text-secondary);
-  margin-bottom: 8px;
 }
 
 .progress-track {
@@ -1302,16 +1321,10 @@ label {
   transition: width 220ms var(--ease-ui);
 }
 
-.log-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 /* Light-fixed execution log per DESIGN_SYSTEM.md */
 .log-container {
-  min-height: 360px;
-  max-height: 58vh;
+  min-height: 320px;
+  max-height: 55vh;
   background: var(--log-bg);
   color: var(--log-text);
   border: 1px solid var(--border);
@@ -1489,6 +1502,10 @@ label {
   box-shadow: var(--shadow-md);
 }
 
+.modal.modal-wide {
+  width: min(860px, 94vw);
+}
+
 .modal h2,
 .modal h3 {
   margin: 0;
@@ -1565,6 +1582,12 @@ label {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 16px;
+}
+
+.modal-actions-split {
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
 }
 
 .detail-body {
@@ -1894,7 +1917,6 @@ label {
 }
 
 @media (max-width: 920px) {
-  .grid,
   .settings-side-card .compact-settings {
     grid-template-columns: 1fr;
   }
