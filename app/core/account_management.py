@@ -26,6 +26,10 @@ class RosterWriteUncertainError(RuntimeError):
     """書き込みリクエスト後の成否が不明なエラー。"""
 
 
+class RosterNotConfiguredError(ValueError):
+    """固定名簿のタブ名・シート設定がまだ完了していない。"""
+
+
 def today_jst():
     return datetime.datetime.now(JST).date()
 
@@ -317,7 +321,7 @@ def sync_fixed_roster(
         tab_name=tab_name,
     )
     if not resolved_tab:
-        raise ValueError("固定名簿のタブ名が未設定です。最初に固定タブを選択してください。")
+        raise RosterNotConfiguredError("固定名簿のタブ名が未設定です。最初に固定タブを選択してください。")
 
     try:
         meta = gateway.get_spreadsheet_meta(sid)
@@ -1213,6 +1217,9 @@ def set_monthly_account_flags(
     today=None,
 ):
     ym = str(target_ym or "").strip() or default_target_ym()
+    plan = db.get_or_create_plan(ym)
+    if str(plan.get("month_closed_at") or "").strip():
+        raise ValueError(f"{ym} は月次締め完了済みのため変更できません。")
     uid = str(user_id).strip()
     db.ensure_monthly_checks(ym)
     mc = db.get_monthly_check(ym, uid)
@@ -1418,9 +1425,12 @@ def get_monthly_step1_state(db, target_ym=None, *, today=None):
             "hint": f"夕方 {evening_votes}票 / 夜温存 {night_reserved_votes}票 で②へ進めます（名簿反映待ちが残っていても進行可能です）。",
         }
 
+    month_closed_at = str(plan.get("month_closed_at") or "").strip()
     return {
         "target_ym": ym,
         "plan": plan,
+        "month_closed": bool(month_closed_at),
+        "month_closed_at": month_closed_at,
         "roster_config": sync_cfg,
         "stage": stage,
         "stage_label": stage_label,

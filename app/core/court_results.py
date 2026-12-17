@@ -1274,14 +1274,24 @@ def get_monthly_resume_summary(db, target_ym=None, *, today=None):
     s11 = get_step11_state(db, ym)
 
     step1_done = bool(s1.get("stage") == "ready_for_step2")
+    s2_plan = s2.get("plan") or {}
+    s2_sum = s2.get("summary") or {}
+    s2_events = s2.get("events") or []
+    step2_handoff = _safe_json_loads(s2_plan.get("step2_handoff_json"), {})
+    step2_committed = bool(
+        step2_handoff
+        and int(step2_handoff.get("plan_version") or 0) > 0
+        and str(step2_handoff.get("committed_at") or "").strip()
+    )
+    step2_can_handoff = bool((s2.get("handoff_validation") or {}).get("can_handoff"))
+    step2_current_plan_ver = int(s2_plan.get("plan_version") or 1)
+    step2_handoff_ver = int(step2_handoff.get("plan_version") or 0)
     step2_done = bool(
         step1_done
-        and len(s2.get("events") or []) > 0
-        and not (s2.get("summary") or {}).get("time_slot_conflicts")
-        and (
-            bool((s2.get("handoff_validation") or {}).get("can_handoff"))
-            or bool(str((s2.get("plan") or {}).get("step2_handoff_json") or "").strip())
-        )
+        and len(s2_events) > 0
+        and step2_can_handoff
+        and step2_committed
+        and step2_handoff_ver >= step2_current_plan_ver
     )
     step3_committed = bool((s3.get("handoff_validation") or {}).get("committed_version", 0) > 0)
     step3_done = bool(step3_committed and not s4.get("needs_recalc"))
@@ -1294,9 +1304,27 @@ def get_monthly_resume_summary(db, target_ym=None, *, today=None):
     step10_done = bool(s8["summary"]["all_lost"] or s9["can_skip_to_step11"] or (s10["summary"]["total_selected"] > 0 and s10["can_proceed_to_step11"]))
     step11_done = bool(s11["month_closed"])
 
+    def _step2_incomplete_guidance():
+        if not s2_events:
+            return "次の工程", "② 練習日・公園・票数の計画を作成してください。", "② 練習日と票数へ"
+        unselected_cnt = int(s2_sum.get("unselected_park_count", 0) or 0)
+        if unselected_cnt > 0:
+            return "要入力", f"② 公園が未選択の予定が {unselected_cnt}件 あります。", f"未選択{unselected_cnt}件を確認"
+        blank_cnt = int(s2_sum.get("blank_slot_count", 0) or 0)
+        if blank_cnt > 0:
+            return "要入力", f"② 計画票が未入力の枠が {blank_cnt}枠 あります。", f"未入力{blank_cnt}枠を確認"
+        reconfirm_cnt = int(s2_sum.get("reconfirm_slot_count", 0) or 0)
+        if reconfirm_cnt > 0:
+            return "要確認", f"② 再確認が必要な枠が {reconfirm_cnt}枠 あります。", f"要確認{reconfirm_cnt}枠を確認"
+        if not step2_can_handoff:
+            blockers = (s2.get("handoff_validation") or {}).get("blockers") or []
+            msg = str(blockers[0].get("message") or "").strip() if blockers and isinstance(blockers[0], dict) else "② 計画の条件を確認してください。"
+            return "要見直し", msg, "② 計画を確認"
+        return "確定待ち", "② 計画の下書きが揃いました。「③に渡す内容を確定」で割り振りへ渡してください。", "② ③に渡す内容を確定"
+
     statuses = {
         1: "done" if step1_done else "current",
-        2: "done" if step2_done else "todo",
+        2: "done" if step2_done else ("warning" if (step1_done and s2_events and not step2_can_handoff) else "todo"),
         3: "warning" if s4.get("needs_recalc") else ("done" if step3_done else "todo"),
         4: "warning" if s4.get("is_partial_stopped") else ("done" if step4_done else "todo"),
         5: "warning" if s5["summary"]["missing_count"] > 0 or s5["summary"]["fetch_failed_count"] > 0 else ("done" if step5_done else "todo"),
@@ -1313,11 +1341,15 @@ def get_monthly_resume_summary(db, target_ym=None, *, today=None):
         badge = "完了"
         headline = f"{ym} の月次処理は締め完了済みです。"
         cta_label = "⑪ 予約照合を開く"
+    elif step1_done and s2_events and not step2_can_handoff:
+        current_step = 2
+        badge, headline, cta_label = _step2_incomplete_guidance()
     elif s4.get("needs_recalc"):
         current_step = 3
         badge = "要見直し"
-        headline = "①または②が更新されたため、③で割り振りの再計算・再確定が必要です。"
-        cta_label = "③ 割り振りを見直す"
+        recalc_g = s3.get("recalc_guidance") or {}
+        headline = recalc_g.get("message") or "①または②が更新されたため、③で割り振りの再計算・再確定が必要です。"
+        cta_label = "③ 再計算を確認" if recalc_g.get("needs_recalc_action") else "③ 割り振りを見直す"
     elif s4.get("is_partial_stopped"):
         current_step = 4
         badge = "途中停止"
@@ -1328,26 +1360,27 @@ def get_monthly_resume_summary(db, target_ym=None, *, today=None):
         badge = "要確認"
         headline = f"⑤ サイト照合で未反映・取得失敗があります（未反映 {s5['summary']['missing_count']} 件）。"
         cta_label = "⑤ 照合結果を確認"
-    elif s11["pending_reflection_items"] or s11["duplicate_site_slots"]:
-        current_step = 11
-        badge = "要確認"
-        headline = "⑪ 予約確認で反映待ちまたは重複枠があります。サイトを確認してください。"
-        cta_label = "⑪ 予約照合を開く"
-    elif s10["summary"]["total_selected"] > 0 and not s10["can_proceed_to_step11"]:
-        current_step = 10
-        badge = "対応中"
-        headline = f"⑩ 確保枠の確定入力が残り {s10['summary']['pending_input_count']} 件あります。"
-        cta_label = "⑩ 当選確定を開く"
-    elif s9["summary"]["won_count"] > 0 and s9["summary"]["pending_count"] > 0:
-        current_step = 9
-        badge = "判断待ち"
-        headline = f"⑨ 当選 {s9['summary']['won_count']} 件から確保する枠を選んでください。"
-        cta_label = "⑨ 確保枠を選ぶ"
     elif s8["summary"]["unconfirmed_count"] > 0:
         current_step = 8
         badge = "要確認"
         headline = f"⑧ 当落結果が未確認の枠が {s8['summary']['unconfirmed_count']} 件あります。"
         cta_label = "⑧ 当落を確認する"
+    elif s9["summary"]["won_count"] > 0 and s9["summary"]["pending_count"] > 0:
+        current_step = 9
+        badge = "判断待ち"
+        headline = f"⑨ 当選 {s9['summary']['won_count']} 件から確保する枠を選んでください。"
+        cta_label = "⑨ 確保枠を選ぶ"
+    elif s10["summary"]["total_selected"] > 0 and not s10["can_proceed_to_step11"]:
+        rem_cnt = int(s10["summary"]["pending_input_count"] or 0)
+        current_step = 10
+        badge = "対応中"
+        headline = f"⑩ 確保枠の確定記録が残り {rem_cnt} 件あります。"
+        cta_label = f"残り{rem_cnt}件を記録"
+    elif s11["pending_reflection_items"] or s11["duplicate_site_slots"]:
+        current_step = 11
+        badge = "要確認"
+        headline = "⑪ 予約確認で反映待ちまたは重複枠があります。サイトを確認してください。"
+        cta_label = "⑪ 予約照合を開く"
     elif step8_done and s8["summary"]["unconfirmed_count"] == 0 and (s8["summary"]["all_lost"] or s9["can_skip_to_step11"] or step10_done):
         current_step = 11
         badge = "締め確認"
@@ -1385,9 +1418,7 @@ def get_monthly_resume_summary(db, target_ym=None, *, today=None):
         cta_label = "③ 割り振りへ進む"
     elif step1_done and not step2_done:
         current_step = 2
-        badge = "次の工程"
-        headline = "② 練習日・公園・票数の計画を作成してください。"
-        cta_label = "② 練習日と票数へ"
+        badge, headline, cta_label = _step2_incomplete_guidance()
     else:
         current_step = 1
         badge = "確認中"

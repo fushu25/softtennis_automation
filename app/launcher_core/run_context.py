@@ -93,6 +93,8 @@ def resolve_run_context(
     alloc_version="",
     execution_id="",
     fresh_fetch=False,
+    workflow_step="",
+    today=None,
 ):
     if running:
         return {
@@ -182,7 +184,7 @@ def resolve_run_context(
                 from core.court_readjustment import get_step7_state
 
                 if resolved_phase in {"all", "evening"}:
-                    st4 = get_step4_state(db, resolved_ym)
+                    st4 = get_step4_state(db, resolved_ym, today=today)
                     if st4.get("blockers"):
                         return {
                             "ok": False,
@@ -190,19 +192,45 @@ def resolve_run_context(
                             "message": st4["blockers"][0],
                         }
                     s4_sum = st4.get("summary") or {}
-                    if resolved_phase == "evening" and s4_sum.get("sendable_count", 0) == 0 and s4_sum.get("sending_count", 0) == 0:
+                    if resolved_phase == "evening":
+                        req_exec = str(execution_id or "").strip()
+                        sending_ops = [o for o in (st4.get("ops") or []) if o.get("status") == "sending"]
+                        if sending_ops:
+                            active_execs = {str(o.get("active_execution_id") or "").strip() for o in sending_ops}
+                            if not (req_exec and len(active_execs) == 1 and req_exec in active_execs and not st4.get("has_manual_sending")):
+                                return {
+                                    "ok": False,
+                                    "title": "手動記録中または送信中",
+                                    "message": "送信中（手動記録中を含む）の枠があるため自動実行できません。手動完了後に⑤で照合するか、「途中停止を記録」で停止してから再開してください。",
+                                }
+                        elif s4_sum.get("sendable_count", 0) == 0:
+                            return {
+                                "ok": False,
+                                "title": "送信対象なし",
+                                "message": f"{resolved_ym} の夕方申込みで送信可能な未完了枠がありません。",
+                            }
+                if resolved_phase == "night":
+                    st7 = get_step7_state(db, resolved_ym, today=today)
+                    if st7.get("blockers"):
                         return {
                             "ok": False,
-                            "title": "送信対象なし",
-                            "message": f"{resolved_ym} の夕方申込みで送信可能な未完了枠がありません。",
+                            "title": "送信前チェック",
+                            "message": st7["blockers"][0],
                         }
-                if resolved_phase == "night":
-                    st7 = get_step7_state(db, resolved_ym)
-                    sending_night = any(
-                        op.get("op_type") != "manual_cancel" and op.get("status") == "sending"
-                        for op in (st7.get("ops") or [])
-                    )
-                    if (st7.get("status_buckets") or {}).get("unsent", 0) == 0 and not sending_night:
+                    req_exec = str(execution_id or "").strip()
+                    sending_night_ops = [
+                        o for o in (st7.get("ops") or [])
+                        if o.get("op_type") != "manual_cancel" and o.get("status") == "sending"
+                    ]
+                    if sending_night_ops:
+                        active_execs = {str(o.get("active_execution_id") or "").strip() for o in sending_night_ops}
+                        if not (req_exec and len(active_execs) == 1 and req_exec in active_execs and not st7.get("has_manual_sending")):
+                            return {
+                                "ok": False,
+                                "title": "手動記録中または送信中",
+                                "message": "送信中（手動記録中を含む）の夜追加枠があるため自動実行できません。完了後に⑦で照合するか、「途中停止を記録」で停止してから再開してください。",
+                            }
+                    elif (st7.get("status_buckets") or {}).get("unsent", 0) == 0:
                         return {
                             "ok": False,
                             "title": "送信対象なし",
@@ -252,6 +280,7 @@ def resolve_run_context(
         "alloc_version": str(alloc_version or "").strip(),
         "execution_id": str(execution_id or "").strip(),
         "fresh_fetch": bool(fresh_fetch),
+        "workflow_step": str(workflow_step or "").strip(),
     }
 
 
@@ -313,7 +342,7 @@ def apply_run_context_env(filename, context):
 def build_run_summary(name, settings, context):
     lines = [
         f"ツール: {name}",
-        f"同時実行数: {context['workers']}",
+        f"同時起動ブラウザ数: {context['workers']}（並列処理数）",
         f"対象月: {context.get('target_ym', '')}",
     ]
     if context.get("storage_mode", "sqlite") == "sqlite":
@@ -337,3 +366,88 @@ def build_run_summary(name, settings, context):
     if context.get("mode_label"):
         lines.append(f"申し込み数取得の更新範囲: {context['mode_label']}")
     return lines
+
+
+def _format_ym_jp(ym):
+    try:
+        y, m = str(ym or "").split("-", 1)
+        return f"{int(y)}年{int(m)}月"
+    except Exception:
+        return str(ym or "")
+
+
+def build_run_confirmation(name, settings, context, *, db=None):
+    lines = build_run_summary(name, settings, context)
+    details = []
+    details_label = ""
+    confirm_label = "実行"
+
+    if (
+        name == "抽選申し込み"
+        and context.get("workflow_strict")
+        and context.get("storage_mode", "sqlite") == "sqlite"
+        and db is not None
+    ):
+        ym = context.get("target_ym", "")
+        phase = context.get("alloc_phase", "evening")
+        target_ops = []
+        ver = str(context.get("alloc_version") or "").strip()
+
+        if phase == "evening":
+            from core.court_execution import STEP4_SENDABLE_STATUSES, get_step4_state
+
+            st4 = get_step4_state(db, ym)
+            if not ver:
+                ver = str(st4.get("alloc_version") or 1)
+            reserved_night = set(st4.get("reserved_night_user_ids") or [])
+            ops_all = st4.get("ops") or []
+            unknown_users = {str(op.get("user_id") or "").strip() for op in ops_all if op.get("status") == "unknown"}
+            for op in ops_all:
+                if op.get("user_id") in reserved_night:
+                    continue
+                if op.get("user_id") in unknown_users:
+                    continue
+                if op.get("status") in STEP4_SENDABLE_STATUSES:
+                    target_ops.append(op)
+            phase_jp = "夕方"
+        elif phase == "night":
+            from core.court_readjustment import STEP7_SENDABLE_STATUSES, get_step7_state
+
+            st7 = get_step7_state(db, ym)
+            ops_all = st7.get("ops") or []
+            pending_cancel = {
+                op.get("user_id")
+                for op in ops_all
+                if op.get("op_type") == "manual_cancel" and op.get("status") == "manual_required"
+            }
+            for op in ops_all:
+                if op.get("op_type") == "manual_cancel":
+                    continue
+                if op.get("user_id") in pending_cancel:
+                    continue
+                if op.get("status") in STEP7_SENDABLE_STATUSES:
+                    target_ops.append(op)
+            plan_row = db.get_or_create_plan(ym)
+            ver = str(plan_row.get("night_change_version") or plan_row.get("alloc_version") or 1)
+            phase_jp = "夜追加"
+        else:
+            phase_jp = ALLOC_PHASE_LABELS.get(phase, phase)
+
+        user_count = len({str(op.get("user_id") or "").strip() for op in target_ops if op.get("user_id")})
+        vote_count = len(target_ops)
+        ver_label = f"第{ver}版" if ver else "第1版"
+        headline = f"{_format_ym_jp(ym)}・{phase_jp}・{ver_label} ／ 対象 {user_count}人・{vote_count}票"
+        lines = [headline, *lines]
+        details = [
+            f"{op.get('owner_name') or op.get('user_id')} ({op.get('user_id')}) 第{op.get('pref_index')}希望: {op.get('play_date')} {op.get('slot_label')} {op.get('park_name')}"
+            for op in target_ops
+        ]
+        details_label = f"対象者と日時を表示（{user_count}人・{vote_count}票）"
+        confirm_label = f"{vote_count}票を申し込む"
+
+    return {
+        "summary": lines,
+        "details": details,
+        "details_label": details_label,
+        "confirm_label": confirm_label,
+    }

@@ -791,9 +791,12 @@ def get_step2_state(db, target_ym=None, *, today=None):
         if d_obj.weekday() in (2, 4):
             wed_fri_dates.append(calendar_dates[-1])
 
+    month_closed_at = str(plan.get("month_closed_at") or "").strip()
     return {
         "target_ym": ym,
         "plan": plan,
+        "month_closed": bool(month_closed_at),
+        "month_closed_at": month_closed_at,
         "step1_summary": {
             "stage": step1["stage"],
             "stage_label": step1["stage_label"],
@@ -839,6 +842,17 @@ def get_step2_state(db, target_ym=None, *, today=None):
     }
 
 
+def _month_closed_response(db, ym):
+    plan = db.get_or_create_plan(ym)
+    if str(plan.get("month_closed_at") or "").strip():
+        return {
+            "ok": False,
+            "month_closed": True,
+            "message": f"{ym} は月次締め完了済みのため計画を変更できません（翌月に切り替えて編集してください）。",
+        }
+    return None
+
+
 def _validate_date_in_ym(play_date, target_ym):
     d = parse_play_date(play_date)
     if d is None:
@@ -860,6 +874,9 @@ def bulk_add_wed_fri_events(
     selected_park_code="",
 ):
     ym = str(target_ym or "").strip() or default_target_ym()
+    closed_res = _month_closed_response(db, ym)
+    if closed_res:
+        return closed_res
     year, month, month_days = _ym_bounds(ym)
     plan = db.get_or_create_plan(ym)
     migrate_legacy_plan_days(db, plan["id"], ym)
@@ -913,6 +930,9 @@ def add_plan_event(
     confirm_merge=False,
 ):
     ym = str(target_ym or "").strip() or default_target_ym()
+    closed_res = _month_closed_response(db, ym)
+    if closed_res:
+        return closed_res
     iso = _validate_date_in_ym(play_date, ym)
     ev_type = str(event_type or "通常練習").strip()
     if ev_type not in EVENT_TYPES:
@@ -974,6 +994,9 @@ def update_plan_event(
     confirm_merge=False,
 ):
     ym = str(target_ym or "").strip() or default_target_ym()
+    closed_res = _month_closed_response(db, ym)
+    if closed_res:
+        return closed_res
     plan = db.get_or_create_plan(ym)
     ev = db.get_plan_event(event_id)
     if not ev or int(ev["plan_id"]) != int(plan["id"]):
@@ -1106,6 +1129,9 @@ def update_plan_event(
 
 def delete_plan_event(db, target_ym, event_id):
     ym = str(target_ym or "").strip() or default_target_ym()
+    closed_res = _month_closed_response(db, ym)
+    if closed_res:
+        return closed_res
     plan = db.get_or_create_plan(ym)
     ev = db.get_plan_event(event_id)
     if not ev or int(ev["plan_id"]) != int(plan["id"]):
@@ -1148,6 +1174,9 @@ def set_slot_planned_votes(
     confirm_current=False,
 ):
     ym = str(target_ym or "").strip() or default_target_ym()
+    closed_res = _month_closed_response(db, ym)
+    if closed_res:
+        return closed_res
     iso = _validate_date_in_ym(play_date, ym)
     pk = str(park_code or "").strip()
     if not pk:
@@ -1215,6 +1244,9 @@ def set_slot_planned_votes(
 def fill_empty_recommended_votes(db, target_ym=None):
     """公園選択済み・有効な推奨値あり・計画票が空欄の枠だけに推奨票を入れる。"""
     ym = str(target_ym or "").strip() or default_target_ym()
+    closed_res = _month_closed_response(db, ym)
+    if closed_res:
+        return closed_res
     state = get_step2_state(db, ym)
     plan_id = int(state["plan"]["id"])
     now = now_jst_iso()
@@ -1263,6 +1295,9 @@ def fill_empty_recommended_votes(db, target_ym=None):
 def save_park_counts_for_month(db, target_ym, phase, records):
     """対象月の申込数を公園・日付・時間帯単位で保存する。別月の日付は混ぜず、欠損は 0 にしない。"""
     ym = str(target_ym or "").strip() or default_target_ym()
+    closed_res = _month_closed_response(db, ym)
+    if closed_res:
+        return closed_res
     year, month, _ = _ym_bounds(ym)
     plan = db.get_or_create_plan(ym)
     migrate_legacy_plan_days(db, plan["id"], ym)
@@ -1383,6 +1418,9 @@ def build_allocation_demand_days(db, target_ym):
 def commit_step2_handoff(db, target_ym=None, *, today=None):
     """②から③へ渡す計画内容・バージョン・対象者を検証して保存する。"""
     ym = str(target_ym or "").strip() or default_target_ym()
+    closed_res = _month_closed_response(db, ym)
+    if closed_res:
+        return closed_res
     state = get_step2_state(db, ym, today=today)
     validation = state["handoff_validation"]
     if not validation["can_handoff"]:

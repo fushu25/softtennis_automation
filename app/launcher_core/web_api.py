@@ -13,6 +13,7 @@ except Exception:
 from core.account_management import (
     DEFAULT_ROSTER_SHEET_ID,
     GoogleSheetsRosterGateway,
+    RosterNotConfiguredError,
     cancel_renewal_request as cancel_renewal_req,
     extract_spreadsheet_id,
     flush_writeback_queue,
@@ -106,6 +107,7 @@ from .diagnostics import create_diagnostic_report
 from .logging_utils import append_log_file
 from .run_context import (
     apply_run_context_env,
+    build_run_confirmation,
     build_run_summary,
     get_tool_name,
     parse_worker_count,
@@ -259,6 +261,7 @@ class WebLauncherAPI:
             "allocPhase": meta.get("alloc_phase") or "all",
             "workflowStrict": bool(meta.get("workflow_strict")),
             "executionId": meta.get("execution_id") or "",
+            "workflowStep": meta.get("workflow_step") or "",
         }
         self._dispatch_js(
             f"if (window.launcher.onToolFinished) window.launcher.onToolFinished({json.dumps(payload)});"
@@ -311,6 +314,7 @@ class WebLauncherAPI:
             alloc_version=str(opts.get("alloc_version") or "").strip(),
             execution_id=str(opts.get("execution_id") or "").strip(),
             fresh_fetch=bool(opts.get("fresh_fetch", False)),
+            workflow_step=str(opts.get("workflow_step") or "").strip(),
         )
 
     def get_tools(self):
@@ -368,8 +372,15 @@ class WebLauncherAPI:
             "options": options,
             "context": context,
         }
-        summary_lines = build_run_summary(name, self.settings, context)
-        return {"ok": True, "summary": summary_lines}
+        db_for_conf = self._db() if context.get("storage_mode", "sqlite") == "sqlite" else None
+        conf = build_run_confirmation(name, self.settings, context, db=db_for_conf)
+        return {
+            "ok": True,
+            "summary": conf["summary"],
+            "details": conf["details"],
+            "details_label": conf["details_label"],
+            "confirm_label": conf["confirm_label"],
+        }
 
     def run_tool(self, filename, counts_mode=None, options=None):
         name = self._get_tool_name(filename)
@@ -414,15 +425,25 @@ class WebLauncherAPI:
                 exec_id = str(context.get("execution_id") or "").strip()
                 if phase == "evening":
                     st4 = build_step4_state(db, ym)
-                    sending_execs = {
-                        str(o.get("active_execution_id") or "").strip()
-                        for o in (st4.get("ops") or [])
-                        if o.get("status") == "sending" and str(o.get("active_execution_id") or "").strip()
-                    }
-                    if len(sending_execs) == 1:
-                        exec_id = next(iter(sending_execs))
+                    if st4.get("blockers"):
+                        return {
+                            "ok": False,
+                            "title": "送信前チェック",
+                            "message": st4["blockers"][0],
+                        }
+                    sending_ops = [o for o in (st4.get("ops") or []) if o.get("status") == "sending"]
+                    if sending_ops:
+                        active_execs = {str(o.get("active_execution_id") or "").strip() for o in sending_ops}
+                        if exec_id and len(active_execs) == 1 and exec_id in active_execs and not st4.get("has_manual_sending"):
+                            pass
+                        else:
+                            return {
+                                "ok": False,
+                                "title": "手動記録中または送信中",
+                                "message": "送信中（手動記録中を含む）の枠があるため自動実行できません。手動完了後に⑤で照合するか、「途中停止を記録」で停止してください。",
+                            }
                     else:
-                        start_res = start_evening_submission(db, ym, resume_only=bool(st4.get("is_partial_stopped")))
+                        start_res = start_evening_submission(db, ym, resume_only=bool(st4.get("is_partial_stopped")), mode="site")
                         if not start_res.get("ok"):
                             return {
                                 "ok": False,
@@ -433,17 +454,28 @@ class WebLauncherAPI:
                         started_phases.append("evening")
                 elif phase == "night":
                     st7 = build_step7_state(db, ym)
-                    sending_execs = {
-                        str(o.get("active_execution_id") or "").strip()
-                        for o in (st7.get("ops") or [])
-                        if o.get("op_type") != "manual_cancel"
-                        and o.get("status") == "sending"
-                        and str(o.get("active_execution_id") or "").strip()
-                    }
-                    if len(sending_execs) == 1:
-                        exec_id = next(iter(sending_execs))
+                    if st7.get("blockers"):
+                        return {
+                            "ok": False,
+                            "title": "送信前チェック",
+                            "message": st7["blockers"][0],
+                        }
+                    sending_night_ops = [
+                        o for o in (st7.get("ops") or [])
+                        if o.get("op_type") != "manual_cancel" and o.get("status") == "sending"
+                    ]
+                    if sending_night_ops:
+                        active_execs = {str(o.get("active_execution_id") or "").strip() for o in sending_night_ops}
+                        if exec_id and len(active_execs) == 1 and exec_id in active_execs and not st7.get("has_manual_sending"):
+                            pass
+                        else:
+                            return {
+                                "ok": False,
+                                "title": "手動記録中または送信中",
+                                "message": "送信中（手動記録中を含む）の夜追加枠があるため自動実行できません。完了後に⑦で照合するか、「途中停止を記録」で停止してください。",
+                            }
                     else:
-                        start_res = start_night_submission(db, ym)
+                        start_res = start_night_submission(db, ym, mode="site")
                         if not start_res.get("ok"):
                             return {
                                 "ok": False,
@@ -462,6 +494,7 @@ class WebLauncherAPI:
             "alloc_phase": context.get("alloc_phase", "all"),
             "workflow_strict": bool(context.get("workflow_strict")),
             "execution_id": context.get("execution_id", ""),
+            "workflow_step": context.get("workflow_step", ""),
         }
 
         if not self.run_controller.start(name, filename):
@@ -514,6 +547,9 @@ class WebLauncherAPI:
     def update_plan_settings(self, target_ym, payload):
         ym = str(target_ym or self.target_ym or default_target_ym()).strip()
         db = self._db()
+        plan = db.get_or_create_plan(ym)
+        if str(plan.get("month_closed_at") or "").strip():
+            return {"ok": False, "month_closed": True, "message": f"{ym} は月次締め完了済みのため変更できません。"}
         data = payload if isinstance(payload, dict) else {}
         try:
             updated = db.update_plan(ym, **data)
@@ -524,6 +560,9 @@ class WebLauncherAPI:
     def upsert_plan_day(self, target_ym, payload):
         ym = str(target_ym or self.target_ym or default_target_ym()).strip()
         db = self._db()
+        plan = db.get_or_create_plan(ym)
+        if str(plan.get("month_closed_at") or "").strip():
+            return {"ok": False, "month_closed": True, "message": f"{ym} は月次締め完了済みのため変更できません。"}
         data = dict(payload or {})
         play_date = str(data.pop("play_date", "") or "").strip()
         if not play_date:
@@ -532,7 +571,6 @@ class WebLauncherAPI:
             date_to_grid_position(play_date)
         except ValueError as exc:
             return {"ok": False, "message": str(exc)}
-        plan = db.get_or_create_plan(ym)
         try:
             day = db.upsert_plan_day(plan["id"], play_date, **data)
             return {"ok": True, "day": day}
@@ -543,11 +581,16 @@ class WebLauncherAPI:
         ym = str(target_ym or self.target_ym or default_target_ym()).strip()
         db = self._db()
         plan = db.get_or_create_plan(ym)
+        if str(plan.get("month_closed_at") or "").strip():
+            return {"ok": False, "month_closed": True, "message": f"{ym} は月次締め完了済みのため変更できません。"}
         db.delete_plan_day(plan["id"], play_date)
         return {"ok": True}
 
     def add_plan_days_by_weekdays(self, target_ym, weekdays, payload=None):
         ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        db_check = self._db()
+        if str(db_check.get_or_create_plan(ym).get("month_closed_at") or "").strip():
+            return {"ok": False, "month_closed": True, "message": f"{ym} は月次締め完了済みのため変更できません。"}
         try:
             year_str, month_str = ym.split("-", 1)
             year = int(year_str)
@@ -1263,8 +1306,15 @@ class WebLauncherAPI:
                 target_ym=ym,
             )
             return res
+        except RosterNotConfiguredError as exc:
+            return {"ok": False, "error_code": "not_configured", "message": str(exc)}
         except Exception as exc:
-            return {"ok": False, "message": f"固定名簿の読み込みに失敗しました: {exc}"}
+            return {
+                "ok": False,
+                "error_code": "sync_error",
+                "keep_config": True,
+                "message": f"固定名簿の読み込みに失敗しました: {exc}",
+            }
 
     def open_fixed_roster_in_browser(self):
         cfg = self._db().get_roster_sync_config()
@@ -1353,6 +1403,9 @@ class WebLauncherAPI:
         ym = str(target_ym or self.target_ym or default_target_ym()).strip()
         try:
             db = self._db()
+            plan = db.get_or_create_plan(ym)
+            if str(plan.get("month_closed_at") or "").strip():
+                return {"ok": False, "month_closed": True, "message": f"{ym} は月次締め完了済みのため変更できません。"}
             state = get_monthly_step1_state(db, ym)
             db.update_plan(
                 ym,
@@ -1510,6 +1563,7 @@ class WebLauncherAPI:
                 ym,
                 op_uids=data.get("op_uids"),
                 resume_only=bool(data.get("resume_only", False)),
+                mode=str(data.get("mode") or "site").strip(),
             )
         except Exception as exc:
             return {"ok": False, "message": str(exc)}
@@ -1527,6 +1581,8 @@ class WebLauncherAPI:
                 application_no=data.get("application_no", ""),
                 error=data.get("error", ""),
                 observed_summary=data.get("observed_summary"),
+                allow_matched_correction=bool(data.get("allow_matched_correction", False)),
+                correction_reason=str(data.get("correction_reason") or "").strip(),
             )
         except Exception as exc:
             return {"ok": False, "message": str(exc)}
@@ -1640,10 +1696,15 @@ class WebLauncherAPI:
         except Exception as exc:
             return {"ok": False, "message": str(exc)}
 
-    def start_night_submission(self, target_ym=None, op_uids=None):
+    def start_night_submission(self, target_ym=None, op_uids=None, mode="site"):
         ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        uids = op_uids
+        run_mode = mode
+        if isinstance(op_uids, dict):
+            run_mode = str(op_uids.get("mode") or mode or "site").strip()
+            uids = op_uids.get("op_uids")
         try:
-            return start_night_submission(self._db(), ym, op_uids=op_uids)
+            return start_night_submission(self._db(), ym, op_uids=uids, mode=run_mode)
         except Exception as exc:
             return {"ok": False, "message": str(exc)}
 
@@ -1659,6 +1720,8 @@ class WebLauncherAPI:
                 execution_id=data.get("execution_id", ""),
                 application_no=data.get("application_no", ""),
                 error=data.get("error", ""),
+                allow_matched_correction=bool(data.get("allow_matched_correction", False)),
+                correction_reason=str(data.get("correction_reason") or "").strip(),
             )
         except Exception as exc:
             return {"ok": False, "message": str(exc)}

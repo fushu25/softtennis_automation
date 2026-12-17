@@ -12,6 +12,7 @@ from core.court_execution import (
     _safe_json_loads,
     _ts_comparable,
     get_step5_state,
+    is_within_application_window,
     sync_tool_results_to_observations,
 )
 from core.court_planning import calculate_slot_recommendation
@@ -895,7 +896,7 @@ def _compute_move_resume_states(db, plan_id, ym, parks_by_code, accounts_by_id):
     return results
 
 
-def get_step7_state(db, target_ym=None):
+def get_step7_state(db, target_ym=None, *, today=None):
     """Step ⑦（夜の実行・再開表・5状態管理）の画面状態を返す。"""
     ym = str(target_ym or default_target_ym()).strip()
     plan = db.get_or_create_plan(ym)
@@ -909,6 +910,12 @@ def get_step7_state(db, target_ym=None):
         + db.list_workflow_ops(plan["id"], phase="night", include_superseded=False)
     )
     ops_raw = [op for op in ops_raw if op.get("status") not in {"superseded", "cancelled"}]
+
+    latest_attempt_mode = {}
+    for a in db.list_op_attempts():
+        key = (str(a.get("op_uid") or ""), str(a.get("execution_id") or "").strip())
+        if key not in latest_attempt_mode:
+            latest_attempt_mode[key] = str(a.get("mode") or "").strip()
 
     ops = []
     status_buckets = {
@@ -942,6 +949,28 @@ def get_step7_state(db, target_ym=None):
     else:
         can_proceed_to_step8 = False
 
+    in_window, window_reason = is_within_application_window(ym, today=today)
+    month_closed_at = str(plan.get("month_closed_at") or "").strip()
+    month_closed = bool(month_closed_at)
+    sending_night = any(
+        op["op_type"] != "manual_cancel" and op["status"] == "sending"
+        for op in ops
+    )
+    has_manual_sending = any(
+        op["op_type"] != "manual_cancel"
+        and op["status"] == "sending"
+        and (
+            str(op.get("active_execution_id") or "").startswith("ntman-")
+            or latest_attempt_mode.get((op["op_uid"], str(op.get("active_execution_id") or "").strip())) == "manual"
+        )
+        for op in ops
+    )
+    blockers = []
+    if month_closed:
+        blockers.append(f"{ym} は月次締め完了済みのため申込みを開始・変更できません。")
+    if not in_window and (status_buckets["unsent"] > 0 or sending_night):
+        blockers.append(window_reason)
+
     move_resume_states = _compute_move_resume_states(db, plan["id"], ym, parks_by_code, accounts_by_id)
     snap = _build_final_applications_snapshot(db, plan, ym, step6_mode or ("night_changes" if ops else ""))
 
@@ -949,24 +978,35 @@ def get_step7_state(db, target_ym=None):
         "target_ym": ym,
         "step6_mode": step6_mode,
         "skipped_entire_step7": step6_mode == "keep_evening" and not ops,
+        "month_closed": month_closed,
+        "month_closed_at": month_closed_at,
+        "in_application_window": in_window,
+        "window_reason": window_reason,
+        "blockers": blockers,
+        "has_manual_sending": has_manual_sending,
         "ops": ops,
         "move_resume_states": move_resume_states,
         "status_buckets": status_buckets,
-        "can_start_submission": status_buckets["unsent"] > 0,
+        "can_start_submission": (not blockers) and status_buckets["unsent"] > 0 and not sending_night,
         "can_proceed_to_step8": can_proceed_to_step8,
         "final_applications": snap,
     }
 
 
-def start_night_submission(db, target_ym, *, op_uids=None):
+def start_night_submission(db, target_ym, *, op_uids=None, mode="site", today=None):
     """Step ⑦の自動追加分（manual_required/unknown/反映済み/見送り を除く）をCAS付きで送信開始する。"""
     ym = str(target_ym or default_target_ym()).strip()
     plan = db.get_or_create_plan(ym)
     if plan.get("month_closed_at"):
         return {"ok": False, "month_closed": True, "message": "この対象月は月締め済みのため送信開始できません。", "execution_id": "", "queued_ops": []}
-    st = get_step7_state(db, ym)
+    in_window, window_reason = is_within_application_window(ym, today=today)
+    st = get_step7_state(db, ym, today=today)
+    if not in_window:
+        return {"ok": False, "out_of_window": True, "message": window_reason, "execution_id": "", "queued_ops": [], "state": st}
     filter_uids = {str(u).strip() for u in (op_uids or []) if str(u).strip()}
-    execution_id = f"ntrun-{ym}-{datetime.now().strftime('%Y%m%d%H%M%S%f')}"
+    run_mode = "manual" if str(mode or "site").strip() == "manual" else "site"
+    exec_prefix = "ntman" if run_mode == "manual" else "ntrun"
+    execution_id = f"{exec_prefix}-{ym}-{datetime.now().strftime('%Y%m%d%H%M%S%f')}"
 
     pending_cancel_users = {
         op["user_id"]
@@ -998,7 +1038,7 @@ def start_night_submission(db, target_ym, *, op_uids=None):
             db.append_op_attempt(
                 op["op_uid"],
                 execution_id,
-                mode="site",
+                mode=run_mode,
                 status="started",
                 detail=f"night_add target_ym={ym}",
             )
@@ -1036,6 +1076,8 @@ def record_night_op_outcome(
     execution_id="",
     application_no="",
     error="",
+    allow_matched_correction=False,
+    correction_reason="",
 ):
     """Step ⑦の送信結果（applied / retryable / stopped / unknown / skipped / manual_done）を記録する。"""
     ym = str(target_ym or default_target_ym()).strip()
@@ -1048,6 +1090,17 @@ def record_night_op_outcome(
     op = db.get_workflow_op(op_uid)
     if not op or str(op.get("target_ym", "")) != ym or op.get("phase") not in {"night", "night_cancel"}:
         return {"ok": False, "message": "Step ⑦の操作が見つかりません。"}
+
+    reason_str = str(correction_reason or "").strip()
+    if op.get("status") == "matched":
+        if not allow_matched_correction or not reason_str:
+            return {
+                "ok": False,
+                "protected_matched": True,
+                "message": "サイト一致済みの枠は通常操作では変更できません。",
+                "state": get_step7_state(db, ym),
+            }
+        error = f"[記録訂正] {reason_str}"
 
     req_exec = str(execution_id or "").strip()
     active_exec = str(op.get("active_execution_id") or "").strip()

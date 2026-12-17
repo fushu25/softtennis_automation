@@ -947,6 +947,263 @@ class MonthlyWorkflowBoundaryTests(unittest.TestCase):
             restored = next(o for o in get_step8_state(db, "2027-01")["outcomes"] if o["outcome_uid"] == win_uid)
             self.assertEqual(restored["outcome_status"], "won")
 
+    def test_17_medium_audit_and_ux_fixes(self):
+        """中優先4件(M1-M4)とUX7件(U1-U7)の回帰検証。"""
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from core.court_allocation import apply_step3_recalculation, mutate_step3_allocation
+        from core.court_planning import (
+            bulk_add_wed_fri_events,
+            delete_plan_event,
+            fill_empty_recommended_votes,
+            get_step2_state,
+            update_plan_event,
+        )
+        from launcher_core.constants import SETTINGS_DEFAULTS
+        from launcher_core.demo_mode import DemoWebLauncherAPI
+        from launcher_core.run_context import build_run_confirmation, resolve_run_context
+        from launcher_core.web_api import WebLauncherAPI
+
+        d_dec10 = datetime.date(2026, 12, 10)
+        d_dec17 = datetime.date(2026, 12, 17)
+
+        # --- M1, M3, M4, U3, U4, U5, U6 ---
+        with tempfile.TemporaryDirectory() as tmp, patch("core.account_management.today_jst", return_value=d_dec10):
+            db_path = Path(tmp) / "test.db"
+            db = LocalDatabase(db_path)
+            _seed_jan2027_4evening_1night(db, "2027-01", today=d_dec10)
+
+            # U4: 実行確認サマリーに「月・フェーズ・版 / 人数・票数」「N票を申し込む」と対象者一覧が出る
+            settings = {**SETTINGS_DEFAULTS, "storage_mode": "sqlite", "db_path": str(db_path)}
+            ctx4 = resolve_run_context(
+                settings,
+                "tools/抽選申し込み.py",
+                3,
+                target_ym="2027-01",
+                alloc_phase="evening",
+                workflow_strict=True,
+                alloc_version="1",
+                workflow_step="step4",
+                today=d_dec10,
+            )
+            self.assertTrue(ctx4["ok"], ctx4)
+            conf4 = build_run_confirmation("抽選申し込み", settings, ctx4, db=db)
+            self.assertIn("2027年1月・夕方・第1版", conf4["summary"][0])
+            self.assertIn("4人・8票", conf4["summary"][0])
+            self.assertTrue(any("同時起動ブラウザ数" in line for line in conf4["summary"]))
+            self.assertEqual(conf4["confirm_label"], "8票を申し込む")
+            self.assertEqual(len(conf4["details"]), 8)
+
+            # U5: 手動「開始記録のみ作成」中は自動実行を拒否し、手動実行IDを再利用しない
+            man_res = start_evening_submission(db, "2027-01", mode="manual", today=d_dec10)
+            self.assertTrue(man_res["ok"], man_res)
+            self.assertTrue(man_res["execution_id"].startswith("evman-"))
+            st4_man = get_step4_state(db, "2027-01", today=d_dec10)
+            self.assertTrue(st4_man["has_manual_sending"])
+            self.assertFalse(st4_man["can_run_auto_tool"])
+            blocked_auto = resolve_run_context(
+                settings,
+                "tools/抽選申し込み.py",
+                3,
+                target_ym="2027-01",
+                alloc_phase="evening",
+                workflow_strict=True,
+                today=d_dec10,
+            )
+            self.assertFalse(blocked_auto["ok"])
+            self.assertIn("手動記録中", blocked_auto["title"])
+
+            # 途中停止を挟んで元に戻し、全枠 matched 化する
+            mark_evening_ops_stopped(db, "2027-01", unresolved_as="stopped", execution_id=man_res["execution_id"])
+            ops = get_step4_state(db, "2027-01", today=d_dec10)["ops"]
+            for o in ops:
+                db.upsert_workflow_op(o["op_uid"], o["plan_id"], "2027-01", phase="evening", status="matched")
+
+            # M1: matched の枠は通常変更・見送り不可、理由あり記録訂正のみ履歴付きで許可
+            target_op = ops[0]
+            self.assertFalse(record_evening_op_outcome(db, "2027-01", target_op["op_uid"], outcome="skipped")["ok"])
+            self.assertFalse(record_unapplied_skip(db, "2027-01", target_op["op_uid"])["ok"])
+            corr = record_evening_op_outcome(
+                db,
+                "2027-01",
+                target_op["op_uid"],
+                outcome="unknown",
+                allow_matched_correction=True,
+                correction_reason="一覧見間違いのため再照合へ戻す",
+            )
+            self.assertTrue(corr["ok"], corr)
+            attempts = db.list_op_attempts(target_op["op_uid"])
+            self.assertTrue(any(a["mode"] == "correction" for a in attempts))
+            # テストのため matched へ戻す
+            db.upsert_workflow_op(target_op["op_uid"], target_op["plan_id"], "2027-01", phase="evening", status="matched", last_error="")
+
+            # M3: 1月分の夜追加を 12/10 に承認後、12/17 では期間外として開始・実行を拒否する（照合は許可）
+            night_add_ok = create_or_toggle_night_proposal(
+                db, "2027-01", action_type="add", user_id="1005", play_date="2027-01-13", slot_row=5, park_code="sarue"
+            )
+            self.assertTrue(night_add_ok["ok"], night_add_ok)
+            app_res = approve_night_changes(db, "2027-01", acknowledge_shortage=True, acknowledge_low_votes=True)
+            self.assertTrue(app_res["ok"], app_res)
+
+            st7_dec17 = get_step7_state(db, "2027-01", today=d_dec17)
+            self.assertFalse(st7_dec17["in_application_window"])
+            self.assertFalse(st7_dec17["can_start_submission"])
+            self.assertTrue(len(st7_dec17["blockers"]) >= 1)
+            self.assertFalse(start_night_submission(db, "2027-01", today=d_dec17)["ok"])
+            self.assertFalse(
+                resolve_run_context(
+                    settings,
+                    "tools/抽選申し込み.py",
+                    3,
+                    target_ym="2027-01",
+                    alloc_phase="night",
+                    workflow_strict=True,
+                    today=d_dec17,
+                )["ok"]
+            )
+            # 照合だけは期間外でも動作する
+            self.assertTrue(reconcile_night_changes(db, "2027-01")["ok"])
+
+            # 12/10 に戻して Step 8〜11 まで進める
+            u1_ops = [o for o in ops if o["user_id"] == "1001"]
+            self.assertEqual(len(u1_ops), 2)
+            night_op = [o for o in get_step7_state(db, "2027-01", today=d_dec10)["ops"] if o["op_type"] == "night_add"][0]
+            db.upsert_workflow_op(night_op["op_uid"], night_op["plan_id"], "2027-01", phase="night", status="matched")
+            save_site_observations(
+                db,
+                "2027-01",
+                "elect",
+                {
+                    "1001": {
+                        "fetch_status": "ok",
+                        "records": [
+                            {"play_date": u1_ops[0]["play_date"], "slot_row": u1_ops[0]["slot_row"], "park_code": u1_ops[0]["park_code"]},
+                            {"play_date": u1_ops[1]["play_date"], "slot_row": u1_ops[1]["slot_row"], "park_code": u1_ops[1]["park_code"]},
+                        ],
+                    },
+                    "1002": {"fetch_status": "ok", "records": [], "loss_confirmed": True},
+                    "1003": {"fetch_status": "ok", "records": [], "loss_confirmed": True},
+                    "1004": {"fetch_status": "ok", "records": [], "loss_confirmed": True},
+                    "1005": {"fetch_status": "ok", "records": [], "loss_confirmed": True},
+                },
+            )
+            st8 = reconcile_lottery_outcomes(db, "2027-01")["state"]
+            self.assertEqual(len(st8["won_outcomes"]), 2)
+            w0, w1 = st8["won_outcomes"][0], st8["won_outcomes"][1]
+            toggle_win_selection(db, "2027-01", w0["outcome_uid"], "confirm")
+            toggle_win_selection(db, "2027-01", w1["outcome_uid"], "confirm")
+            record_win_confirmation(db, "2027-01", w0["outcome_uid"], status="confirmed", purpose="部活", people_count=6, reservation_no="R-1")
+            save_site_observations(db, "2027-01", "reserve", {"1001": []})
+            reconcile_reservations(db, "2027-01")
+
+            # U6: 2件中1件だけ確定で残り1件が未記録なら resume summary は Step 10 の残り件数を優先案内する
+            r_u6 = get_monthly_resume_summary(db, "2027-01", today=d_dec10)
+            self.assertEqual(r_u6["current_step"], 10)
+            self.assertIn("残り1件を記録", r_u6["cta_label"])
+            self.assertFalse(close_monthly_workflow(db, "2027-01")["ok"])
+
+            # 2件目も確定＋予約一致して月締め
+            record_win_confirmation(db, "2027-01", w1["outcome_uid"], status="confirmed", purpose="部活", people_count=6, reservation_no="R-2")
+            save_site_observations(
+                db,
+                "2027-01",
+                "reserve",
+                {
+                    "1001": [
+                        {"play_date": w0["play_date"], "slot_row": w0["slot_row"], "park_code": w0["park_code"], "application_no": "R-1"},
+                        {"play_date": w1["play_date"], "slot_row": w1["slot_row"], "park_code": w1["park_code"], "application_no": "R-2"},
+                    ]
+                },
+            )
+            reconcile_reservations(db, "2027-01")
+            self.assertTrue(close_monthly_workflow(db, "2027-01")["ok"])
+
+            # M4: 月締め後は ①②③ すべての変更が拒否され、計画票は増えない（翌月 2027-02 は編集可能）
+            ev2_before = get_step2_state(db, "2027-01", today=d_dec10)
+            first_ev = ev2_before["events"][0]
+            self.assertTrue(ev2_before["month_closed"])
+            self.assertEqual(ev2_before["summary"]["planned_evening_votes"], 8)
+            with self.assertRaises(ValueError):
+                set_monthly_account_flags(db, "2027-01", "1001", reserve_for_night=True, today=d_dec10)
+            self.assertFalse(set_slot_planned_votes(db, "2027-01", first_ev["play_date"], first_ev["selected_park_code"], 5, 5)["ok"])
+            self.assertFalse(add_plan_event(db, "2027-01", play_date="2027-01-20", selected_park_code="sarue")["ok"])
+            self.assertFalse(update_plan_event(db, "2027-01", first_ev["id"], desired_courts_17=2)["ok"])
+            self.assertFalse(delete_plan_event(db, "2027-01", first_ev["id"])["ok"])
+            self.assertFalse(bulk_add_wed_fri_events(db, "2027-01")["ok"])
+            self.assertFalse(fill_empty_recommended_votes(db, "2027-01")["ok"])
+            self.assertFalse(save_park_counts_for_month(db, "2027-01", "evening", [])["ok"])
+            self.assertFalse(commit_step2_handoff(db, "2027-01", today=d_dec10)["ok"])
+            self.assertFalse(mutate_step3_allocation(db, "2027-01", {"op": "remove", "user_id": "1001", "pref_index": 2})["ok"])
+            self.assertFalse(apply_step3_recalculation(db, "2027-01", today=d_dec10)["ok"])
+            self.assertFalse(commit_step3_handoff(db, "2027-01", today=d_dec10)["ok"])
+            self.assertEqual(get_step2_state(db, "2027-01", today=d_dec10)["summary"]["planned_evening_votes"], 8)
+
+            # 翌月 2027-02 はまだ編集できる
+            self.assertTrue(add_plan_event(db, "2027-02", play_date="2027-02-03", selected_park_code="sarue")["ok"])
+
+        # --- U2 & U3: Step ② 空欄判定・Step ③ 再計算増減案内 ---
+        with tempfile.TemporaryDirectory() as tmp, patch("core.account_management.today_jst", return_value=d_dec10):
+            db = LocalDatabase(Path(tmp) / "test_u23.db")
+            _seed_jan2027_4evening_1night(db, "2027-01", today=d_dec10)
+            # 光が丘 1/13 は既定で 4票(17時:2, 19時:2)。1/15 は空き枠を作って未入力を作る
+            add_plan_event(db, "2027-01", play_date="2027-01-20", selected_park_code="hikari", desired_courts_17=1, desired_courts_19=1)
+            res_u2 = get_monthly_resume_summary(db, "2027-01", today=d_dec10)
+            self.assertEqual(res_u2["current_step"], 2)
+            self.assertNotEqual(res_u2["step_statuses"]["2"], "done")
+            self.assertIn("未入力", res_u2["cta_label"])
+
+            # 計画を +2 票増やす（合計10票）と ③ に recalc_guidance が表示される
+            set_slot_planned_votes(db, "2027-01", "2027-01-20", "hikari", 5, 1)
+            set_slot_planned_votes(db, "2027-01", "2027-01-20", "hikari", 6, 1)
+            commit_step2_handoff(db, "2027-01", today=d_dec10)
+            st3_u3 = get_step3_state(db, "2027-01", auto_init=False, today=d_dec10)
+            self.assertTrue(st3_u3["recalc_guidance"]["needs_recalc_action"])
+            self.assertEqual(st3_u3["recalc_guidance"]["delta_votes"], 2)
+            self.assertIn("2票 増えました", st3_u3["recalc_guidance"]["message"])
+
+        # --- U1 & M2 & U7: 設定保持エラー区別 / 完了通知の実行元固定 / 仮データ両公園取得 ---
+        with tempfile.TemporaryDirectory() as tmp:
+            demo = DemoWebLauncherAPI(reset=True, demo_root=tmp)
+            # U1: 未設定時と読込エラー時を区別し、後者では設定を保持する
+            api = WebLauncherAPI()
+            api.settings = {**SETTINGS_DEFAULTS, "storage_mode": "sqlite", "db_path": str(Path(tmp) / "wapi.db"), "roster_tab_name": ""}
+            unconf = api.sync_fixed_roster("2027-01")
+            self.assertFalse(unconf["ok"])
+            self.assertEqual(unconf.get("error_code"), "not_configured")
+
+            api._db().save_roster_sync_config(spreadsheet_id="sheet-1", tab_name="固定名簿", last_error="")
+            with patch("launcher_core.web_api.sync_fixed_roster_sheet", side_effect=PermissionError("403 forbidden")):
+                perm_err = api.sync_fixed_roster("2027-01")
+            self.assertFalse(perm_err["ok"])
+            self.assertEqual(perm_err.get("error_code"), "sync_error")
+            self.assertTrue(perm_err.get("keep_config"))
+            self.assertEqual(api._db().get_roster_sync_config()["tab_name"], "固定名簿")
+
+            # M2: _on_tool_finished が起動時の workflowStep を返す
+            dispatched = []
+            api._dispatch_js = lambda js: dispatched.append(js)
+            api._active_run_meta = {
+                "filename": "tools/申し込み内容確認.py",
+                "target_ym": "2027-01",
+                "alloc_phase": "evening",
+                "workflow_strict": True,
+                "execution_id": "",
+                "workflow_step": "step5",
+            }
+            api._on_tool_finished("申し込み内容確認", "tools/申し込み内容確認.py", 0)
+            self.assertTrue(any('"workflowStep": "step5"' in js and '"allocPhase": "evening"' in js for js in dispatched))
+
+            # U7: 仮データモードで公園未選択のまま申込数を取得しても、猿江・光が丘の両方に数値が入る
+            demo.sync_fixed_roster("2027-01")
+            demo.add_step2_event("2027-01", {"play_date": "2027-01-06"})
+            demo._sim_fetch_counts("2027-01", "evening")
+            st2_demo = demo.get_step2_state("2027-01")
+            slot5 = st2_demo["events"][0]["slots"]["5"]
+            self.assertEqual(slot5["comparisons"]["sarue"]["status"], "ok")
+            self.assertEqual(slot5["comparisons"]["hikari"]["status"], "ok")
+            self.assertEqual(slot5["comparisons"]["toneri"]["status"], "unavailable")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

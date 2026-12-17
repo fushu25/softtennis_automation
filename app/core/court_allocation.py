@@ -401,9 +401,11 @@ def get_step3_state(db, target_ym=None, *, auto_init=True, today=None):
     all_allocs = db.list_allocations(plan["id"])
     evening_allocs = [a for a in all_allocs if str(a.get("phase") or "evening") == "evening"]
     night_allocs = [a for a in all_allocs if str(a.get("phase") or "evening") == "night"]
+    month_closed_at = str(plan.get("month_closed_at") or "").strip()
+    month_closed = bool(month_closed_at)
 
     # 初回のみ: evening 下書きがまだ 0 件かつ ② の計画が存在するとき自動作成する
-    if auto_init and not evening_allocs and demand_total > 0 and evening_candidates:
+    if auto_init and not month_closed and not evening_allocs and demand_total > 0 and evening_candidates:
         solved = solve_optimal_evening_allocation(
             demand_days,
             parks_by_code,
@@ -689,6 +691,20 @@ def get_step3_state(db, target_ym=None, *, auto_init=True, today=None):
         })
 
     locked_count = sum(1 for a in evening_allocs if bool(int(a.get("locked", 0) or 0)))
+    delta_votes = demand_total - len(evening_allocs)
+    needs_recalc_action = bool(
+        len(evening_allocs) > 0
+        and (shortage_total > 0 or surplus_total > 0 or orphaned_slot_count > 0 or bool(ineligible_evening_users))
+    )
+    if needs_recalc_action:
+        if delta_votes > 0:
+            recalc_msg = f"計画が {delta_votes}票 増えました（目標 {demand_total}票 / 割当 {len(evening_allocs)}票）。再計算で変更を確認してください。"
+        elif delta_votes < 0:
+            recalc_msg = f"計画が {abs(delta_votes)}票 減りました（目標 {demand_total}票 / 割当 {len(evening_allocs)}票）。再計算で変更を確認してください。"
+        else:
+            recalc_msg = f"計画の枠または対象名義が変わりました（目標 {demand_total}票 / 割当 {len(evening_allocs)}票）。再計算で変更を確認してください。"
+    else:
+        recalc_msg = ""
     handoff_raw = {}
     try:
         handoff_raw = json.loads(plan.get("step3_handoff_json") or "{}")
@@ -698,6 +714,8 @@ def get_step3_state(db, target_ym=None, *, auto_init=True, today=None):
     return {
         "target_ym": ym,
         "plan": plan,
+        "month_closed": month_closed,
+        "month_closed_at": month_closed_at,
         "step1_summary": step2["step1_summary"],
         "step2_plan_version": int(plan.get("plan_version") or 1),
         "demand_total": demand_total,
@@ -712,6 +730,14 @@ def get_step3_state(db, target_ym=None, *, auto_init=True, today=None):
         "reserved_night_accounts": reserved_night_accounts,
         "locked_conflicts": conflict_candidates,
         "constraint_issues": list(dict.fromkeys(constraint_issues)),
+        "recalc_guidance": {
+            "needs_recalc_action": needs_recalc_action,
+            "delta_votes": delta_votes,
+            "demand_total": demand_total,
+            "assigned_total": len(evening_allocs),
+            "locked_count": locked_count,
+            "message": recalc_msg,
+        },
         "handoff_validation": {
             "can_handoff": len(blockers) == 0,
             "blockers": blockers,
@@ -864,6 +890,8 @@ def mutate_step3_allocation(db, target_ym, payload):
     data = dict(payload or {})
     op = str(data.get("op") or "").strip()
     plan = db.get_or_create_plan(ym)
+    if str(plan.get("month_closed_at") or "").strip():
+        return {"ok": False, "month_closed": True, "message": f"{ym} は月次締め完了済みのため割り振りを変更できません。"}
     step1 = get_monthly_step1_state(db, ym)
     evening_ids = {
         r["user_id"]
@@ -1130,6 +1158,10 @@ def preview_step3_recalculation(db, target_ym=None, *, unlock_keys=None, today=N
 
 
 def apply_step3_recalculation(db, target_ym=None, *, unlock_keys=None, today=None):
+    ym = str(target_ym or "").strip() or default_target_ym()
+    plan = db.get_or_create_plan(ym)
+    if str(plan.get("month_closed_at") or "").strip():
+        return {"ok": False, "month_closed": True, "message": f"{ym} は月次締め完了済みのため再計算を反映できません。"}
     res = _compute_recalculation(db, target_ym, unlock_keys=unlock_keys, today=today)
     db.replace_evening_allocations_transactional(res["plan"]["id"], res["new_allocations"])
     return {
@@ -1142,6 +1174,9 @@ def apply_step3_recalculation(db, target_ym=None, *, unlock_keys=None, today=Non
 def commit_step3_handoff(db, target_ym=None, *, today=None):
     """③の確認済み案を改訂不能な版として保存し、未送信の夕方操作だけを④用に準備する。"""
     ym = str(target_ym or "").strip() or default_target_ym()
+    plan_check = db.get_or_create_plan(ym)
+    if str(plan_check.get("month_closed_at") or "").strip():
+        return {"ok": False, "month_closed": True, "message": f"{ym} は月次締め完了済みのため変更できません。"}
     st = get_step3_state(db, ym, auto_init=False, today=today)
     val = st["handoff_validation"]
     if not val["can_handoff"]:

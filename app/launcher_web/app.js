@@ -514,12 +514,13 @@ async function onToolFinished(payload) {
       await loadStep7();
     }
   } else if (filename === 'tools/申し込み内容確認.py') {
-    const launchedFromStep7 = Boolean(state.lastToolContext && state.lastToolContext.tab === 'step7');
-    const isNightReconcile =
-      allocPhase === 'night' ||
-      state.activeTab === 'step7' ||
-      launchedFromStep7 ||
-      Boolean(state.step6Data && state.step6Data.step6_mode === 'night_changes');
+    const wfStep = (payload && payload.workflowStep) || '';
+    const isNightReconcile = wfStep
+      ? wfStep === 'step7'
+      : (
+          allocPhase === 'night' ||
+          (allocPhase === 'all' && Boolean(state.lastToolContext && state.lastToolContext.tab === 'step7'))
+        );
     if (returnCode === 0) {
       try {
         if (isNightReconcile) {
@@ -584,7 +585,7 @@ async function showAlert(title, message) {
   });
 }
 
-async function showConfirm(title, summary, intro) {
+async function showConfirm(title, summary, intro, opts = {}) {
   qs('confirm-title').textContent = title || '確認';
   const introEl = qs('confirm-intro');
   introEl.textContent = intro || '';
@@ -598,12 +599,30 @@ async function showConfirm(title, summary, intro) {
       list.appendChild(li);
     });
   }
+  const detailsWrap = qs('confirm-details-wrap');
+  const details = (opts && Array.isArray(opts.details)) ? opts.details : [];
+  if (detailsWrap) {
+    if (details.length) {
+      const lbl = (opts && opts.detailsLabel) || `対象明細を表示（${details.length}件）`;
+      detailsWrap.innerHTML = renderCollapsibleDetails(lbl, details);
+      detailsWrap.classList.remove('hidden');
+    } else {
+      detailsWrap.innerHTML = '';
+      detailsWrap.classList.add('hidden');
+    }
+  }
+  const ok = qs('confirm-ok');
+  ok.textContent = (opts && opts.confirmLabel) || '実行';
   return new Promise((resolve) => {
-    const ok = qs('confirm-ok');
     const cancel = qs('confirm-cancel');
     const cleanup = () => {
       ok.onclick = null;
       cancel.onclick = null;
+      ok.textContent = '実行';
+      if (detailsWrap) {
+        detailsWrap.innerHTML = '';
+        detailsWrap.classList.add('hidden');
+      }
     };
     ok.onclick = () => {
       hideModal('confirm-modal');
@@ -706,7 +725,11 @@ async function handleToolClick(tool, _switchToRunTab = false, extraOptions = {})
     await showAlert(prep.title || 'エラー', prep.message || '実行できませんでした。');
     return;
   }
-  const confirmed = await showConfirm('実行確認', prep.summary, '以下の内容で実行しますか？');
+  const confirmed = await showConfirm('実行確認', prep.summary, '以下の内容で実行しますか？', {
+    confirmLabel: prep.confirm_label || '実行',
+    details: prep.details || [],
+    detailsLabel: prep.details_label || '',
+  });
   if (!confirmed) return;
   state.lastToolContext = {
     workspace: state.activeWorkspace,
@@ -743,12 +766,49 @@ async function startLimitVerification(userIds = [], scope = 'monthly_step1') {
   await handleToolClick(limitTool, true, extra);
 }
 
+function clearStep1SyncError() {
+  const box = qs('step1-sync-error-banner');
+  if (!box) return;
+  box.innerHTML = '';
+  box.classList.add('hidden');
+}
+
+function renderStep1SyncError(res, retryFn) {
+  const box = qs('step1-sync-error-banner');
+  if (!box) return;
+  const msg = (res && res.message) || '名簿の読み込みに失敗しました。設定はそのまま保持されています。';
+  box.innerHTML = `
+    <div class="callout-body">
+      <div class="callout-header-row">
+        <span>${escapeHtml(msg)}</span>
+        <div class="toolbar-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="step1-sync-retry-btn">再試行</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="step1-sync-config-btn">接続設定を確認</button>
+        </div>
+      </div>
+    </div>`;
+  box.classList.remove('hidden');
+  const retryBtn = qs('step1-sync-retry-btn');
+  if (retryBtn && typeof retryFn === 'function') retryBtn.addEventListener('click', retryFn);
+  const cfgBtn = qs('step1-sync-config-btn');
+  if (cfgBtn) cfgBtn.addEventListener('click', () => openFixedRosterModal());
+}
+
 // === WORKSPACE 1 / STEP 1: MONTHLY ACCOUNT VERIFICATION (Matches account-month-light.png) ===
 function renderStep1(data) {
   state.step1Data = data;
   const c = data.counts || {};
   const wb = data.writeback_counts || {};
   const rows = data.rows || [];
+  const monthClosed = Boolean(data.month_closed || (data.plan && data.plan.month_closed_at));
+  if (qs('step1-sync-roster-btn')) qs('step1-sync-roster-btn').disabled = monthClosed;
+  if (qs('step1-recheck-selected-btn')) qs('step1-recheck-selected-btn').disabled = monthClosed;
+  if (monthClosed && qs('step1-primary-btn')) {
+    const curAct = qs('step1-primary-btn').dataset.step1Action || '';
+    if (curAct !== 'go_step2') qs('step1-primary-btn').disabled = true;
+  } else if (qs('step1-primary-btn')) {
+    qs('step1-primary-btn').disabled = false;
+  }
 
   const subEl = qs('step1-subtitle');
   if (subEl) {
@@ -1573,6 +1633,7 @@ function renderStep2(data) {
   const sum = data.summary || {};
   const val = data.handoff_validation || {};
   const plan = data.plan || {};
+  const monthClosed = Boolean(data.month_closed || (plan && plan.month_closed_at));
 
   // Subline
   const subEl = qs('step2-subtitle');
@@ -1679,6 +1740,12 @@ function renderStep2(data) {
           </div>
         </div>`);
     }
+    if (monthClosed) {
+      boxes.unshift(`
+        <div class="ds-callout ds-callout-info">
+          <div class="callout-body"><span>この対象月は月締め完了済みのため計画を変更できません（翌月に切り替えて編集してください）。</span></div>
+        </div>`);
+    }
     if (boxes.length) {
       alertsEl.innerHTML = boxes.join('');
       alertsEl.classList.remove('hidden');
@@ -1688,6 +1755,10 @@ function renderStep2(data) {
       alertsEl.classList.add('hidden');
     }
   }
+
+  ['day-add-wed-fri-btn', 'step2-toggle-add-btn', 'plan-apply-rec-btn', 'step2-handoff-btn', 'step2-handoff-footer-btn', 'plan-save-settings-btn', 'plan-fetch-counts-btn'].forEach((id) => {
+    if (qs(id)) qs(id).disabled = monthClosed;
+  });
 
   // Legend & Fetch settings
   const legendEl = qs('step2-legend-text');
@@ -1877,6 +1948,12 @@ function renderStep2(data) {
 
       // Bind per-card handlers
       eventsContainer.querySelectorAll('section[data-event-id]').forEach((card) => {
+        if (monthClosed) {
+          card.querySelectorAll('.park-choice-btn, .step2-court-select, .step2-vote-input, .step2-confirm-vote-btn, .step2-edit-event-btn, .step2-del-event-btn').forEach((el) => {
+            el.disabled = true;
+          });
+          return;
+        }
         const eventId = Number(card.dataset.eventId);
         const ev = events.find((e) => Number(e.id) === eventId);
 
@@ -2087,6 +2164,11 @@ function updateAddDateNotice() {
 }
 
 async function submitUpdateStep2Event(eventId, patch, confirmMerge = false) {
+  if (state.step2Data && (state.step2Data.month_closed || (state.step2Data.plan && state.step2Data.plan.month_closed_at))) {
+    await showAlert('月締め済み', 'この対象月は月締め完了済みのため変更できません。');
+    await loadPlanDetail();
+    return;
+  }
   const res = await window.pywebview.api.update_step2_event(state.targetYm, eventId, {
     ...patch,
     confirm_merge: confirmMerge,
@@ -2450,6 +2532,8 @@ function renderStep3(data) {
   state.step3Data = data;
   const s1 = data.step1_summary || {};
   const hv = data.handoff_validation || {};
+  const monthClosed = Boolean(data.month_closed || (data.plan && data.plan.month_closed_at));
+  const rg = data.recalc_guidance || {};
   const step1ZeroPending = Boolean(
     hv.step1_incomplete_zero_capacity || (s1.is_provisional && (s1.evening_accounts || 0) === 0 && (s1.pending_recheck || 0) > 0)
   );
@@ -2481,7 +2565,16 @@ function renderStep3(data) {
       ? hv.blocker_groups
       : (hv.blockers || []).map((b) => ({ code: 'generic', message: b, count: 1, derived: false, details: [] }));
 
-    if (step1ZeroPending && rawGroups.length) {
+    if (monthClosed) {
+      staleEl.innerHTML = `
+        <div class="callout-body">
+          <div class="callout-header-row">
+            <span class="callout-title">月締め完了済み（読み取り専用）</span>
+          </div>
+          <div>この対象月は月締め完了済みのため割り振りを変更できません（翌月に切り替えて編集してください）。</div>
+        </div>`;
+      staleEl.classList.remove('hidden');
+    } else if (step1ZeroPending && rawGroups.length) {
       const nonDerived = rawGroups.filter((g) => !g.derived && g.code !== 'step1_incomplete');
       const derived = rawGroups.filter((g) => g.derived);
       const summaryTags = derived.map((g) => {
@@ -2511,6 +2604,22 @@ function renderStep3(data) {
           ${derivedListHtml}
         </div>`;
       staleEl.classList.remove('hidden');
+      bindGotoStepButtons(staleEl);
+    } else if (!monthClosed && rg.needs_recalc_action && rawGroups.length) {
+      const recalcMsg = rg.message || '計画内容または対象名義が変わりました。再計算で変更を確認してください。';
+      const fixedNote = Number(rg.locked_count || 0) > 0 ? `（手動固定 ${rg.locked_count}票はそのまま保持されます）` : '';
+      staleEl.innerHTML = `
+        <div class="callout-body">
+          <div class="callout-header-row">
+            <span class="callout-title">計画と割り振りに差分があります</span>
+            <button type="button" class="btn btn-primary btn-sm" id="step3-banner-recalc-btn">再計算で変更を確認</button>
+          </div>
+          <div>${escapeHtml(recalcMsg)}${escapeHtml(fixedNote)}</div>
+          <ul class="callout-list" style="margin-top:6px;">${rawGroups.map(renderGroupLi).join('')}</ul>
+        </div>`;
+      staleEl.classList.remove('hidden');
+      const rBtn = qs('step3-banner-recalc-btn');
+      if (rBtn) rBtn.addEventListener('click', () => qs('step3-preview-btn')?.click());
       bindGotoStepButtons(staleEl);
     } else if (rawGroups.length) {
       const step2Codes = new Set(['unselected_park', 'blank_votes', 'reconfirm_required', 'unverified_facility', 'month_deficit', 'slot_conflict', 'no_demand', 'no_events', 'zero_total_votes']);
@@ -2569,8 +2678,13 @@ function renderStep3(data) {
     }
   }
 
+  if (qs('step3-preview-btn')) {
+    qs('step3-preview-btn').disabled = monthClosed;
+    setButtonPrimary(qs('step3-preview-btn'), !monthClosed && Boolean(rg.needs_recalc_action));
+  }
   if (qs('step3-commit-btn')) {
-    qs('step3-commit-btn').disabled = !hv.can_handoff;
+    qs('step3-commit-btn').disabled = monthClosed || !hv.can_handoff;
+    setButtonPrimary(qs('step3-commit-btn'), !monthClosed && Boolean(hv.can_handoff));
   }
 
   qsa('#step3-view-tabs [data-step3-view]').forEach((b) => {
@@ -2714,22 +2828,33 @@ function renderStep4(data) {
   const runBtn = qs('step4-run-tool-btn');
   const stopBtn = qs('step4-stop-btn');
   const goto5Btn = qs('step4-goto-step5-btn');
+  const manualBanner = qs('step4-manual-banner');
+  const monthClosed = Boolean(data.month_closed);
   const hasSendable = Boolean(data.can_start_submission);
   const isSending = (s.sending_count || 0) > 0;
+  if (manualBanner) {
+    if (isSending) {
+      manualBanner.innerHTML = `<div class="callout-body"><div class="callout-header-row"><span>${data.has_manual_sending ? '手動記録中' : '送信中'}の枠が ${s.sending_count || 0}票 あります。サイト操作が終わったら「⑤ 申込照合へ」で確認してください（自動実行へ戻す場合は「手動記録・停止 ▾」→「途中停止を記録」を押してください）。</span></div></div>`;
+      manualBanner.classList.remove('hidden');
+    } else {
+      manualBanner.innerHTML = '';
+      manualBanner.classList.add('hidden');
+    }
+  }
   if (startBtn) {
-    startBtn.disabled = !hasSendable;
+    startBtn.disabled = monthClosed || !hasSendable;
     startBtn.textContent = data.is_partial_stopped ? '残り分の開始記録を作成' : '開始記録のみ作成';
   }
   if (runBtn) {
-    runBtn.disabled = !hasSendable && !isSending;
-    setButtonPrimary(runBtn, !(data.can_go_step5 && !hasSendable && !isSending));
+    runBtn.disabled = monthClosed || !hasSendable || isSending;
+    setButtonPrimary(runBtn, !monthClosed && hasSendable && !isSending);
   }
   if (stopBtn) {
-    stopBtn.disabled = !isSending;
+    stopBtn.disabled = monthClosed || !isSending;
   }
   if (goto5Btn) {
-    goto5Btn.disabled = !data.can_go_step5;
-    setButtonPrimary(goto5Btn, Boolean(data.can_go_step5 && !hasSendable && !isSending));
+    goto5Btn.disabled = !(data.can_go_step5 || isSending);
+    setButtonPrimary(goto5Btn, Boolean(isSending || (data.can_go_step5 && !hasSendable)));
   }
 
   const tbody = qs('step4-ops-tbody');
@@ -2757,19 +2882,21 @@ function renderStep4(data) {
   tbody.innerHTML = ops
     .map((op) => {
       const [cls, lbl] = stBadge[op.status] || ['ds-badge-neutral', op.status];
+      const disAttr = monthClosed ? ' disabled' : '';
+      const actionsHtml = op.status === 'matched'
+        ? `<div class="toolbar-actions"><span class="muted-text">一致済み</span><button type="button" class="btn btn-ghost btn-sm s4-correct-btn"${disAttr}>記録訂正</button></div>`
+        : `<div class="toolbar-actions">
+            <button type="button" class="btn btn-ghost btn-sm s4-mark-btn" data-outcome="applied"${disAttr}>送信済</button>
+            <button type="button" class="btn btn-ghost btn-sm s4-mark-btn" data-outcome="unknown"${disAttr}>結果不明</button>
+            <button type="button" class="btn btn-ghost btn-sm s4-mark-btn" data-outcome="skipped"${disAttr}>見送る</button>
+          </div>`;
       return `<tr data-op-uid="${escapeHtml(op.op_uid)}">
         <td><div class="cell-primary">${escapeHtml(op.owner_name || op.user_id)}</div><div class="cell-subline cell-mono">${escapeHtml(op.user_id)}</div></td>
         <td><span class="nowrap">${escapeHtml(formatShortDate(op.play_date))} ${escapeHtml(op.slot_label)}</span><div class="cell-subline">${escapeHtml(formatParkName(op.park_name))}</div></td>
         <td class="cell-num">第${op.pref_index}</td>
         <td><span class="ds-badge ${cls}">${escapeHtml(lbl)}</span>${op.last_error ? `<div class="cell-subline">${escapeHtml(op.last_error)}</div>` : ''}</td>
         <td class="cell-num">${op.attempt_count || 0}</td>
-        <td>
-          <div class="toolbar-actions">
-            <button type="button" class="btn btn-ghost btn-sm s4-mark-btn" data-outcome="applied">送信済</button>
-            <button type="button" class="btn btn-ghost btn-sm s4-mark-btn" data-outcome="unknown">結果不明</button>
-            <button type="button" class="btn btn-ghost btn-sm s4-mark-btn" data-outcome="skipped">見送る</button>
-          </div>
-        </td>
+        <td>${actionsHtml}</td>
       </tr>`;
     })
     .join('');
@@ -2782,9 +2909,56 @@ function renderStep4(data) {
         op_uid: uid,
         outcome,
       });
+      if (!res || !res.ok) {
+        await showAlert('更新できません', (res && res.message) || '操作状態を更新できませんでした。');
+      }
       if (res && res.state) renderStep4(res.state);
       else await loadStep4();
       await loadMonthlyResumeSummary();
+    });
+  });
+
+  tbody.querySelectorAll('.s4-correct-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const uid = btn.closest('tr').dataset.opUid;
+      const op = ops.find((x) => x.op_uid === uid);
+      if (!op) return;
+      showDetailModal(
+        '一致済み記録の訂正',
+        [
+          ['対象', `${escapeHtml(op.owner_name || op.user_id)} (${escapeHtml(op.user_id)})`],
+          ['枠', `${escapeHtml(formatShortDate(op.play_date))} ${escapeHtml(op.slot_label)} ${escapeHtml(formatParkName(op.park_name))}`],
+          ['注意', '<strong style="color:var(--danger);">サイトの申込みは取り消されません。アプリ上の記録のみを訂正します。</strong>'],
+          ['変更後の状態', '<select id="s4-correct-outcome" class="input"><option value="unknown">結果不明（⑤で再照合）</option><option value="skipped">記録上の見送り</option></select>'],
+          ['訂正理由（必須）', '<input id="s4-correct-reason" class="input input-full" type="text" placeholder="例: 確認一覧の取り違いを修正" />'],
+        ],
+        [
+          {
+            label: '記録訂正を実行',
+            cls: 'btn btn-danger',
+            onClick: async () => {
+              const outcome = (qs('s4-correct-outcome')?.value || 'unknown').trim();
+              const reason = (qs('s4-correct-reason')?.value || '').trim();
+              if (!reason) {
+                await showAlert('理由が必要です', '一致済み記録を訂正する場合は理由を入力してください。');
+                return;
+              }
+              const res = await window.pywebview.api.record_evening_op_outcome(state.targetYm, {
+                op_uid: uid,
+                outcome,
+                allow_matched_correction: true,
+                correction_reason: reason,
+              });
+              if (!res || !res.ok) {
+                await showAlert('訂正できませんでした', (res && res.message) || 'エラーが発生しました。');
+              }
+              if (res && res.state) renderStep4(res.state);
+              else await loadStep4();
+              await loadMonthlyResumeSummary();
+            },
+          },
+        ]
+      );
     });
   });
 }
@@ -2933,18 +3107,22 @@ async function loadStep5() {
 // === STEP 6: NIGHT ADJUSTMENT ===
 function renderStep6(data) {
   state.step6Data = data;
+  const monthClosed = Boolean(data.month_closed);
   const needsNightCounts = (data.slot_matrix || []).some(
     (r) => r.site_night_count === null || r.site_night_count === undefined || r.needs_refetch
   );
   const hasProposals = (data.proposals || []).length > 0;
-  if (qs('step6-approve-btn')) qs('step6-approve-btn').disabled = !hasProposals;
-  setButtonPrimary(qs('step6-fetch-counts-btn'), needsNightCounts);
-  setButtonPrimary(qs('step6-approve-btn'), !needsNightCounts && hasProposals);
-  setButtonPrimary(qs('step6-keep-btn'), !needsNightCounts && !hasProposals);
+  if (qs('step6-prop-add-btn')) qs('step6-prop-add-btn').disabled = monthClosed;
+  if (qs('step6-keep-btn')) qs('step6-keep-btn').disabled = monthClosed;
+  if (qs('step6-approve-btn')) qs('step6-approve-btn').disabled = monthClosed || !hasProposals;
+  setButtonPrimary(qs('step6-fetch-counts-btn'), !monthClosed && needsNightCounts);
+  setButtonPrimary(qs('step6-approve-btn'), !monthClosed && !needsNightCounts && hasProposals);
+  setButtonPrimary(qs('step6-keep-btn'), !monthClosed && !needsNightCounts && !hasProposals);
 
   const warnEl = qs('step6-warnings');
   if (warnEl) {
     const itemsHtml = [];
+    if (monthClosed) itemsHtml.push('<li>この対象月は月締め完了済みのため変更できません。</li>');
     (data.step5_warnings || []).forEach((w) => itemsHtml.push(`<li>${escapeHtml(w)}</li>`));
     (data.validation_errors || []).forEach((w) => itemsHtml.push(`<li>${escapeHtml(w)}</li>`));
 
@@ -3107,6 +3285,18 @@ async function loadStep6() {
 // === STEP 7: NIGHT EXECUTION & RESUME ===
 function renderStep7(data) {
   state.step7Data = data;
+  const monthClosed = Boolean(data.month_closed);
+  const blockers = data.blockers || [];
+  const blkEl = qs('step7-blockers');
+  if (blkEl) {
+    if (blockers.length) {
+      blkEl.innerHTML = `<div class="callout-body"><ul class="callout-list">${blockers.map((b) => `<li>${escapeHtml(b)}</li>`).join('')}</ul></div>`;
+      blkEl.classList.remove('hidden');
+    } else {
+      blkEl.innerHTML = '';
+      blkEl.classList.add('hidden');
+    }
+  }
   const skipBanner = qs('step7-skip-banner');
   if (skipBanner) {
     if (data.skipped_entire_step7) {
@@ -3122,15 +3312,18 @@ function renderStep7(data) {
   const hasSending = ops.some((o) => o.status === 'sending');
   const canStep8 = Boolean(data.can_proceed_to_step8);
   const needsVerify = !canStep8 && !hasUnsent && !hasSending && ops.length > 0;
-  if (qs('step7-start-btn')) qs('step7-start-btn').disabled = !hasUnsent;
+  const hasRunBlockers = monthClosed || blockers.length > 0;
+  if (qs('step7-start-btn')) qs('step7-start-btn').disabled = hasRunBlockers || !hasUnsent || hasSending;
   if (qs('step7-run-apply-btn')) {
-    qs('step7-run-apply-btn').disabled = !hasUnsent && !hasSending;
-    setButtonPrimary(qs('step7-run-apply-btn'), hasUnsent || hasSending);
+    qs('step7-run-apply-btn').disabled = hasRunBlockers || !hasUnsent || hasSending;
+    setButtonPrimary(qs('step7-run-apply-btn'), !hasRunBlockers && hasUnsent && !hasSending);
   }
   if (qs('step7-run-applied-list-btn')) {
-    setButtonPrimary(qs('step7-run-applied-list-btn'), needsVerify);
+    qs('step7-run-applied-list-btn').disabled = monthClosed;
+    setButtonPrimary(qs('step7-run-applied-list-btn'), !monthClosed && (needsVerify || hasSending));
   }
-  if (qs('step7-stop-btn')) qs('step7-stop-btn').disabled = !hasSending;
+  if (qs('step7-reconcile-btn')) qs('step7-reconcile-btn').disabled = monthClosed;
+  if (qs('step7-stop-btn')) qs('step7-stop-btn').disabled = monthClosed || !hasSending;
   if (qs('step7-goto-step8-btn')) {
     setButtonPrimary(qs('step7-goto-step8-btn'), canStep8 && !hasUnsent && !hasSending);
   }
@@ -4081,9 +4274,17 @@ if (monthNextBtn) monthNextBtn.addEventListener('click', () => shiftTargetMonth(
 qs('step1-primary-btn').addEventListener('click', async () => {
   const action = qs('step1-primary-btn').dataset.step1Action || 'verify_all';
   if (action === 'sync_roster') {
+    clearStep1SyncError();
+    const retrySync = async () => {
+      qs('step1-primary-btn')?.click();
+    };
     const res = await window.pywebview.api.sync_fixed_roster(state.targetYm);
     if (!res || !res.ok) {
-      openFixedRosterModal();
+      if (res && res.error_code === 'not_configured') {
+        openFixedRosterModal();
+      } else {
+        renderStep1SyncError(res, retrySync);
+      }
       return;
     }
     await loadAccountWorkspaceSummary();
@@ -4118,9 +4319,14 @@ qs('step1-toggle-list-btn').addEventListener('click', () => {
 });
 
 qs('step1-sync-roster-btn').addEventListener('click', async () => {
+  clearStep1SyncError();
   const res = await window.pywebview.api.sync_fixed_roster(state.targetYm);
   if (!res || !res.ok) {
-    openFixedRosterModal();
+    if (res && res.error_code === 'not_configured') {
+      openFixedRosterModal();
+    } else {
+      renderStep1SyncError(res, () => qs('step1-sync-roster-btn')?.click());
+    }
     return;
   }
   await loadAccountWorkspaceSummary();
@@ -4529,7 +4735,7 @@ bindClick('step3-commit-btn', async () => {
 // Step 4 events
 bindClick('step4-start-btn', async () => {
   const resumeOnly = Boolean(state.step4Data && state.step4Data.is_partial_stopped);
-  const res = await window.pywebview.api.start_evening_submission(state.targetYm, { resume_only: resumeOnly });
+  const res = await window.pywebview.api.start_evening_submission(state.targetYm, { resume_only: resumeOnly, mode: 'manual' });
   if (!res || !res.ok) {
     await showAlert('送信開始できません', (res && res.message) || '状態を確認してください。');
     return;
@@ -4546,7 +4752,7 @@ bindClick('step4-run-tool-btn', async () => {
   const tool = state.tools.find((t) => t.filename === 'tools/抽選申し込み.py');
   if (tool) {
     const v = state.step4Data ? String(state.step4Data.alloc_version || '') : '';
-    await handleToolClick(tool, true, { alloc_phase: 'evening', workflow_strict: true, alloc_version: v });
+    await handleToolClick(tool, true, { alloc_phase: 'evening', workflow_step: 'step4', workflow_strict: true, alloc_version: v });
   }
 });
 bindClick('step4-goto-step5-btn', () => switchTab('step5'));
@@ -4554,7 +4760,7 @@ bindClick('step4-goto-step5-btn', () => switchTab('step5'));
 // Step 5 events
 bindClick('step5-run-tool-btn', async () => {
   const tool = state.tools.find((t) => t.filename === 'tools/申し込み内容確認.py');
-  if (tool) await handleToolClick(tool, true, { fresh_fetch: true, workflow_strict: true });
+  if (tool) await handleToolClick(tool, true, { alloc_phase: 'evening', workflow_step: 'step5', fresh_fetch: true, workflow_strict: true });
 });
 bindClick('step5-reconcile-btn', async () => {
   const res = await window.pywebview.api.reconcile_evening_applications(state.targetYm);
@@ -4671,7 +4877,7 @@ bindClick('step6-approve-btn', async () => {
 
 // Step 7 events
 bindClick('step7-start-btn', async () => {
-  const res = await window.pywebview.api.start_night_submission(state.targetYm, null);
+  const res = await window.pywebview.api.start_night_submission(state.targetYm, { mode: 'manual' });
   if (!res || !res.ok) {
     await showAlert('開始できません', (res && res.message) || '状態を確認してください。');
     return;
@@ -4685,11 +4891,11 @@ bindClick('step7-stop-btn', async () => {
 });
 bindClick('step7-run-apply-btn', async () => {
   const tool = state.tools.find((t) => t.filename === 'tools/抽選申し込み.py');
-  if (tool) await handleToolClick(tool, true, { alloc_phase: 'night', workflow_strict: true });
+  if (tool) await handleToolClick(tool, true, { alloc_phase: 'night', workflow_step: 'step7', workflow_strict: true });
 });
 bindClick('step7-run-applied-list-btn', async () => {
   const tool = state.tools.find((t) => t.filename === 'tools/申し込み内容確認.py');
-  if (tool) await handleToolClick(tool, true, { alloc_phase: 'night', fresh_fetch: true, workflow_strict: true });
+  if (tool) await handleToolClick(tool, true, { alloc_phase: 'night', workflow_step: 'step7', fresh_fetch: true, workflow_strict: true });
 });
 bindClick('step7-reconcile-btn', async () => {
   const res = await window.pywebview.api.reconcile_night_changes(state.targetYm);

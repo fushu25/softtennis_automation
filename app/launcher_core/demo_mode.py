@@ -483,16 +483,26 @@ class DemoWebLauncherAPI(WebLauncherAPI):
             phase = context.get("alloc_phase", "evening")
             exec_id = str(context.get("execution_id") or "").strip()
             if phase == "evening":
-                st4 = build_step4_state(db, ym)
-                sending_execs = {
-                    str(o.get("active_execution_id") or "").strip()
-                    for o in (st4.get("ops") or [])
-                    if o.get("status") == "sending" and str(o.get("active_execution_id") or "").strip()
-                }
-                if len(sending_execs) == 1:
-                    exec_id = next(iter(sending_execs))
+                st4 = build_step4_state(db, ym, today=self._demo_today())
+                if st4.get("blockers"):
+                    return {
+                        "ok": False,
+                        "title": "送信前チェック",
+                        "message": st4["blockers"][0],
+                    }
+                sending_ops = [o for o in (st4.get("ops") or []) if o.get("status") == "sending"]
+                if sending_ops:
+                    active_execs = {str(o.get("active_execution_id") or "").strip() for o in sending_ops}
+                    if exec_id and len(active_execs) == 1 and exec_id in active_execs and not st4.get("has_manual_sending"):
+                        pass
+                    else:
+                        return {
+                            "ok": False,
+                            "title": "手動記録中または送信中",
+                            "message": "送信中（手動記録中を含む）の枠があるため自動実行できません。手動完了後に⑤で照合するか、「途中停止を記録」で停止してください。",
+                        }
                 else:
-                    start_res = start_evening_submission(db, ym, resume_only=bool(st4.get("is_partial_stopped")), today=self._demo_today())
+                    start_res = start_evening_submission(db, ym, resume_only=bool(st4.get("is_partial_stopped")), mode="site", today=self._demo_today())
                     if not start_res.get("ok"):
                         return {
                             "ok": False,
@@ -502,18 +512,29 @@ class DemoWebLauncherAPI(WebLauncherAPI):
                     exec_id = str(start_res.get("execution_id") or "").strip()
                     started_phases.append("evening")
             elif phase == "night":
-                st7 = build_step7_state(db, ym)
-                sending_execs = {
-                    str(o.get("active_execution_id") or "").strip()
-                    for o in (st7.get("ops") or [])
-                    if o.get("op_type") != "manual_cancel"
-                    and o.get("status") == "sending"
-                    and str(o.get("active_execution_id") or "").strip()
-                }
-                if len(sending_execs) == 1:
-                    exec_id = next(iter(sending_execs))
+                st7 = build_step7_state(db, ym, today=self._demo_today())
+                if st7.get("blockers"):
+                    return {
+                        "ok": False,
+                        "title": "送信前チェック",
+                        "message": st7["blockers"][0],
+                    }
+                sending_night_ops = [
+                    o for o in (st7.get("ops") or [])
+                    if o.get("op_type") != "manual_cancel" and o.get("status") == "sending"
+                ]
+                if sending_night_ops:
+                    active_execs = {str(o.get("active_execution_id") or "").strip() for o in sending_night_ops}
+                    if exec_id and len(active_execs) == 1 and exec_id in active_execs and not st7.get("has_manual_sending"):
+                        pass
+                    else:
+                        return {
+                            "ok": False,
+                            "title": "手動記録中または送信中",
+                            "message": "送信中（手動記録中を含む）の夜追加枠があるため自動実行できません。完了後に⑦で照合するか、「途中停止を記録」で停止してください。",
+                        }
                 else:
-                    start_res = start_night_submission(db, ym)
+                    start_res = start_night_submission(db, ym, mode="site", today=self._demo_today())
                     if not start_res.get("ok"):
                         return {
                             "ok": False,
@@ -532,6 +553,7 @@ class DemoWebLauncherAPI(WebLauncherAPI):
             "alloc_phase": context.get("alloc_phase", "all"),
             "workflow_strict": bool(context.get("workflow_strict")),
             "execution_id": context.get("execution_id", ""),
+            "workflow_step": context.get("workflow_step", ""),
         }
         self._controller_set_running(True, name)
 
@@ -657,24 +679,30 @@ class DemoWebLauncherAPI(WebLauncherAPI):
         db = self._db()
         plan = db.get_or_create_plan(ym)
         events = db.list_plan_events(plan["id"])
-        slots = []
-        seen = set()
+        parks_all = db.list_parks()
+        enabled_parks = [p["code"] for p in parks_all if int(p.get("counts_enabled") or 0)] or ["sarue", "hikari"]
+
+        dates = []
+        seen_dates = set()
         if events:
             for ev in events:
-                pk = str(ev.get("selected_park_code") or "").strip() or "sarue"
-                for sr in (5, 6):
-                    k = (ev["play_date"], pk, sr)
-                    if k not in seen:
-                        seen.add(k)
-                        slots.append(k)
+                pd = ev["play_date"]
+                if pd not in seen_dates:
+                    seen_dates.add(pd)
+                    dates.append(pd)
         else:
             for day in db.list_plan_days(plan["id"]):
-                pk = str(day.get("park_code") or "").strip() or "sarue"
-                for sr in (5, 6):
-                    k = (day["play_date"], pk, sr)
-                    if k not in seen:
-                        seen.add(k)
-                        slots.append(k)
+                pd = day["play_date"]
+                if pd not in seen_dates:
+                    seen_dates.add(pd)
+                    dates.append(pd)
+
+        slots = [
+            (pd, pk, sr)
+            for pd in dates
+            for pk in enabled_parks
+            for sr in (5, 6)
+        ]
 
         if not slots:
             self.set_progress("完了件数: 0 / 0", 100)
@@ -696,10 +724,13 @@ class DemoWebLauncherAPI(WebLauncherAPI):
                 if self._demo_cancel_event.is_set():
                     return
                 ev_base = step5_counts.get((pd, pk, sr), 0)
-                other_base = 2 if (idx + sr) % 2 == 0 else 4
+                if pk == "sarue":
+                    other_base = 3 if sr == 5 else 2
+                else:
+                    # 光が丘では 0 票枠と少なめ枠を混ぜ、未取得「—」との違いと比較しやすくする
+                    other_base = 0 if (idx % 4 == 2 and sr == 5) else (1 if sr == 6 else 2)
                 if phase == "night":
-                    # 夕方より他団体が +3〜+5 票増えた状況を再現し、Step ⑥ の調整余地を出す
-                    other_total = other_base + (5 if idx == 0 else 3)
+                    other_total = other_base + (5 if pk == "sarue" and sr == 5 else 3)
                 else:
                     other_total = other_base
                 total_cnt = max(ev_base, ev_base + other_total)
@@ -716,7 +747,7 @@ class DemoWebLauncherAPI(WebLauncherAPI):
                 self.set_progress(f"完了件数: {done} / {total_ops}", int(done * 100 / total_ops))
             save_park_counts_for_month(db, ym, phase, records)
             time.sleep(0.1)
-        self.append_log(f"[DEMO] {len(slots)} 枠の申込数（{', '.join(modes)}）を取り込みました。")
+        self.append_log(f"[DEMO] {len(dates)} 日分（{', '.join(enabled_parks)}）の申込数（{', '.join(modes)}）を取り込みました。")
 
     def _sim_apply(self, ym, context):
         db = self._db()

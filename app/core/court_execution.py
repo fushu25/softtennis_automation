@@ -162,6 +162,7 @@ def _format_op_row(row, accounts_by_id, parks_by_code, *, attempt_counts=None):
         "park_name": _park_label(parks_by_code, pk),
         "status": str(row.get("status", "pending")),
         "attempt_count": (attempt_counts or {}).get(op_uid, 0),
+        "active_execution_id": str(row.get("active_execution_id", "")),
         "last_execution_id": str(row.get("active_execution_id", "")),
         "application_no": str(row.get("application_no", "")),
         "last_error": str(row.get("last_error", "")),
@@ -317,9 +318,13 @@ def get_step4_state(db, target_ym=None, *, today=None):
         ]
 
     attempt_counts = {}
+    latest_attempt_mode = {}
     for a in db.list_op_attempts():
         k = str(a.get("op_uid") or "")
         attempt_counts[k] = attempt_counts.get(k, 0) + 1
+        ex = str(a.get("execution_id") or "").strip()
+        if (k, ex) not in latest_attempt_mode:
+            latest_attempt_mode[(k, ex)] = str(a.get("mode") or "").strip()
 
     ops = [
         _format_op_row(op, accounts_by_id, parks_by_code, attempt_counts=attempt_counts)
@@ -333,6 +338,14 @@ def get_step4_state(db, target_ym=None, *, today=None):
 
     sendable_count = sum(1 for op in ops if op["status"] in STEP4_SENDABLE_STATUSES)
     sending_count = status_counts.get("sending", 0)
+    has_manual_sending = any(
+        op["status"] == "sending"
+        and (
+            str(op.get("active_execution_id") or "").startswith("evman-")
+            or latest_attempt_mode.get((op["op_uid"], str(op.get("active_execution_id") or "").strip())) == "manual"
+        )
+        for op in ops
+    )
     unknown_count = status_counts.get("unknown", 0)
     applied_or_matched = (
         status_counts.get("applied", 0)
@@ -372,6 +385,8 @@ def get_step4_state(db, target_ym=None, *, today=None):
 
     return {
         "target_ym": ym,
+        "month_closed": month_closed,
+        "month_closed_at": str(plan.get("month_closed_at") or "").strip(),
         "alloc_version": committed_ver,
         "committed": committed,
         "needs_recalc": needs_recalc,
@@ -392,13 +407,15 @@ def get_step4_state(db, target_ym=None, *, today=None):
             "sendable_count": sendable_count,
             "sent_or_done_count": applied_or_matched,
         },
+        "has_manual_sending": has_manual_sending,
+        "can_run_auto_tool": can_start,
         "can_start_submission": can_start,
         "is_partial_stopped": is_partial_stopped,
         "can_go_step5": can_go_step5,
     }
 
 
-def start_evening_submission(db, target_ym=None, *, op_uids=None, resume_only=False, today=None):
+def start_evening_submission(db, target_ym=None, *, op_uids=None, resume_only=False, mode="site", today=None):
     """Step ④の夕方申込み送信を二重送信防止付き (CAS) で開始・再開する。"""
     ym = str(target_ym or default_target_ym()).strip()
     st = get_step4_state(db, ym, today=today)
@@ -408,9 +425,11 @@ def start_evening_submission(db, target_ym=None, *, op_uids=None, resume_only=Fa
     filter_uids = {str(u).strip() for u in (op_uids or []) if str(u).strip()}
     plan = db.get_or_create_plan(ym)
     reserved_night = set(st.get("reserved_night_user_ids") or [])
+    run_mode = "manual" if str(mode or "site").strip() == "manual" else "site"
+    exec_prefix = "evman" if run_mode == "manual" else "evrun"
 
     now_str = now_jst_tz_iso()
-    execution_id = f"evrun-{ym}-{datetime.now().strftime('%Y%m%d%H%M%S%f')}"
+    execution_id = f"{exec_prefix}-{ym}-{datetime.now().strftime('%Y%m%d%H%M%S%f')}"
 
     queued_ops = []
     skipped_ops = []
@@ -451,7 +470,7 @@ def start_evening_submission(db, target_ym=None, *, op_uids=None, resume_only=Fa
             db.append_op_attempt(
                 op["op_uid"],
                 execution_id,
-                mode="site",
+                mode=run_mode,
                 status="started",
                 detail=f"target_ym={ym}, alloc_version={op['alloc_version']}",
             )
@@ -503,6 +522,8 @@ def record_evening_op_outcome(
     application_no="",
     error="",
     observed_summary=None,
+    allow_matched_correction=False,
+    correction_reason="",
 ):
     """Step ④の1件ごとの実行結果（送信済み/再試行可能/停止/結果不明/見送り）を原子的に記録する。"""
     ym = str(target_ym or default_target_ym()).strip()
@@ -517,6 +538,35 @@ def record_evening_op_outcome(
     op = db.get_workflow_op(op_uid)
     if not op or str(op.get("target_ym", "")) != ym or op.get("phase") != "evening":
         return {"ok": False, "message": "指定された対象月・夕方操作が見つかりません。"}
+
+    reason_str = str(correction_reason or "").strip()
+    is_matched_correction = False
+    if op.get("status") == "matched":
+        if not allow_matched_correction or not reason_str:
+            return {
+                "ok": False,
+                "protected_matched": True,
+                "message": "サイト一致済みの枠は通常操作では変更できません。サイト上の取消とは別に記録のみ訂正する場合は、理由を入力して「記録訂正」を実行してください。",
+                "state": get_step4_state(db, ym),
+            }
+        is_matched_correction = True
+        prev_obs = _safe_json_loads(op.get("observed_summary_json"), {})
+        corrections = list(prev_obs.get("corrections") or []) if isinstance(prev_obs.get("corrections"), list) else []
+        corrections.append(
+            {
+                "at": now_jst_tz_iso(),
+                "from": "matched",
+                "to": outcome,
+                "reason": reason_str,
+                "note": "記録訂正（サイトの申込み取消ではない）",
+            }
+        )
+        observed_summary = {
+            **prev_obs,
+            **(observed_summary if isinstance(observed_summary, dict) else {}),
+            "corrections": corrections,
+        }
+        error = f"[記録訂正] {reason_str}"
 
     req_exec = str(execution_id or "").strip()
     active_exec = str(op.get("active_execution_id") or "").strip()
@@ -563,7 +613,16 @@ def record_evening_op_outcome(
             }
         return {"ok": False, "message": "操作状態を更新できませんでした。"}
 
-    if exec_ref:
+    if is_matched_correction:
+        db.append_op_attempt(
+            op_uid,
+            exec_ref or f"correct-{datetime.now().strftime('%Y%m%d%H%M%S%f')}",
+            mode="correction",
+            status=f"corrected:{outcome}",
+            application_no=application_no,
+            detail=f"記録訂正(サイト取消ではない): {reason_str}",
+        )
+    elif exec_ref:
         db.finish_op_attempt(
             op_uid,
             exec_ref,
@@ -1080,6 +1139,13 @@ def record_unapplied_skip(db, target_ym, op_uid, *, reason="今回は見送る")
     op = db.get_workflow_op(op_uid)
     if not op or str(op.get("target_ym", "")) != ym:
         return {"ok": False, "message": "指定された操作が見つかりません。"}
+    if op.get("status") == "matched":
+        return {
+            "ok": False,
+            "protected_matched": True,
+            "message": "サイト一致済みの枠は見送りへ変更できません（サイトの申込みは取り消されません）。",
+            "state": get_step5_state(db, ym),
+        }
     ok_cas, updated = db.transition_workflow_op_status(
         op_uid,
         list(STEP4_ACTIVE_STATUSES),
