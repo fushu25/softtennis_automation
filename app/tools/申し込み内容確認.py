@@ -54,17 +54,19 @@ class ApplyListBrowser(BaseBrowser):
 
     def extract_apply_list(self, user_id):
         soup = BeautifulSoup(self.driver.page_source, "html.parser")
+        if soup.find(string=lambda s: s and "該当する" in s):
+            return [user_id, "", "", "", "", "", ""]
         table = soup.select_one("#lottery-application table.sp-block-table")
         if not table:
-            if soup.find("table") or soup.find(string=lambda s: s and "該当する" in s):
-                return [user_id, "", "", "", "", "", ""]
             return [user_id, "取得失敗", "", "", "", "", ""]
 
         items = []
+        valid_rows = 0
         for tr in table.find_all("tr")[1:]:
             tds = tr.find_all("td")
             if len(tds) < 6:
                 continue
+            valid_rows += 1
             # 「分類」列で絞ってから2件を数える。先頭が野球等でも読み飛ばす。
             # モバイル用の「分類：」ラベルは競技名に含めない。
             category = BeautifulSoup(str(tds[2]), "html.parser")
@@ -79,6 +81,9 @@ class ApplyListBrowser(BaseBrowser):
             items.append([place_text, date_text, time_text])
             if len(items) >= 2:
                 break
+
+        if valid_rows == 0:
+            return [user_id, "取得失敗", "", "", "", "", ""]
 
         row_data = [user_id]
         for item in items:

@@ -65,7 +65,7 @@ class ReservationBrowser(BaseBrowser):
                 place_text = TextNormalizer.normalize_place_text(tds[3].text)
                 rows.append([user_id, date_text, time_text, place_text])
         if not rows:
-            rows.append([user_id, "", "", ""])
+            return [[user_id, "取得失敗", "", ""]]
         return rows
 
 

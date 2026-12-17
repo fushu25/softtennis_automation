@@ -820,6 +820,7 @@ class DemoWebLauncherAPI(WebLauncherAPI):
                 return
             urecs = apps_by_uid.get(uid, [])
             user_wins = []
+            user_losses = []
             # 先頭の名義が2件出していれば2件とも当選させ、他は交互に当選させる
             for r_i, rec in enumerate(urecs):
                 if (idx == 1) or ((idx + r_i) % 2 == 1):
@@ -831,8 +832,23 @@ class DemoWebLauncherAPI(WebLauncherAPI):
                             "sport": "テニス",
                         }
                     )
+                else:
+                    user_losses.append(
+                        {
+                            "play_date": rec["play_date"],
+                            "slot_row": int(rec["slot_row"]),
+                            "park_code": rec["park_code"],
+                            "sport": "テニス",
+                            "outcome": "lose",
+                            "status_label": "落選",
+                        }
+                    )
             won_count += len(user_wins)
-            elect_obs[uid] = {"fetch_status": "ok", "records": user_wins}
+            elect_obs[uid] = {
+                "fetch_status": "ok",
+                "records": user_wins + user_losses,
+                "loss_confirmed": len(urecs) == 0,
+            }
             flat = []
             for r in user_wins[:2]:
                 p_name = (parks_by_code.get(r["park_code"]) or {}).get("name") or r["park_code"]

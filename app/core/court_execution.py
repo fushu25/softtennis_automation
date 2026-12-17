@@ -418,6 +418,12 @@ def start_evening_submission(db, target_ym=None, *, op_uids=None, resume_only=Fa
     if resume_only:
         expected_from = {"pending", "planned", "retryable", "paused", "stopped", "failed", "not_applied", "unapplied"}
 
+    unknown_users = {
+        str(op.get("user_id") or "").strip()
+        for op in st["ops"]
+        if op.get("status") == "unknown"
+    }
+
     for op in st["ops"]:
         if filter_uids and op["op_uid"] not in filter_uids:
             continue
@@ -426,6 +432,9 @@ def start_evening_submission(db, target_ym=None, *, op_uids=None, resume_only=Fa
             continue
         if op["status"] == "unknown":
             skipped_ops.append({**op, "skip_reason": "結果不明(unknown)のため自動再送せず⑤で確認します"})
+            continue
+        if op["user_id"] in unknown_users and op["status"] != "matched":
+            skipped_ops.append({**op, "skip_reason": "同アカウントに結果不明(unknown)枠があるため再送せず⑤で確認します"})
             continue
         if op["status"] not in expected_from:
             continue
@@ -583,18 +592,26 @@ def mark_evening_ops_stopped(db, target_ym, *, reason="ユーザー操作によ�
         if req_exec and active_exec and req_exec != active_exec:
             continue
         exec_ref = str(req_exec or active_exec).strip()
+        latest_attempt = db.get_latest_op_attempt(op["op_uid"], exec_ref)
+        is_submitting = bool(latest_attempt and str(latest_attempt.get("status") or "").strip() == "submitting")
+        op_target = "unknown" if (target_status == "unknown" or is_submitting) else target_status
+        op_reason = (
+            "送信実行後の未確定枠を結果不明として保護"
+            if (op_target == "unknown" and target_status != "unknown")
+            else reason
+        )
         ok_cas, _ = db.transition_workflow_op_status(
             op["op_uid"],
             ["sending"],
-            target_status,
+            op_target,
             execution_id=exec_ref,
             expected_execution_id=req_exec or None,
-            last_error=reason,
+            last_error=op_reason,
         )
         if ok_cas:
             updated_count += 1
             if exec_ref:
-                db.finish_op_attempt(op["op_uid"], exec_ref, status=target_status, detail=reason)
+                db.finish_op_attempt(op["op_uid"], exec_ref, status=op_target, detail=op_reason)
     return {
         "ok": True,
         "stopped_count": updated_count,
@@ -612,6 +629,10 @@ def _grid_position_to_date(year, month, week_offset, col_index):
 
 def _normalize_observation_record(rec, target_ym, parks_by_code):
     if not isinstance(rec, dict):
+        return None
+    if str(rec.get("record_type") or "").strip() == "loss_confirmed_marker":
+        return None
+    if rec.get("loss_confirmed") is True and not str(rec.get("play_date") or "").strip():
         return None
     if str(rec.get("status") or "").strip() == "SKIP":
         return None
@@ -645,6 +666,8 @@ def _normalize_observation_record(rec, target_ym, parks_by_code):
         "is_target_ym": is_target_ym,
         "application_no": str(rec.get("application_no") or "").strip(),
         "status_label": str(rec.get("status_label") or rec.get("status") or "").strip(),
+        "outcome": str(rec.get("outcome") or "").strip().lower(),
+        "loss_confirmed": bool(rec.get("loss_confirmed")),
         "raw": rec,
     }
 
@@ -662,13 +685,17 @@ def save_site_observations(db, target_ym, obs_type, user_observations, *, observ
             continue
         if isinstance(entry, list):
             fetch_status = "ok"
-            records = entry
+            records = list(entry)
             error_detail = ""
         elif isinstance(entry, dict):
             fetch_status = str(entry.get("fetch_status") or "ok").strip()
             if entry.get("is_complete") is False and fetch_status == "ok":
                 fetch_status = "partial"
-            records = entry.get("records") if isinstance(entry.get("records"), list) else []
+            records = list(entry.get("records")) if isinstance(entry.get("records"), list) else []
+            if entry.get("loss_confirmed") and fetch_status == "ok":
+                has_marker = any(isinstance(r, dict) and r.get("record_type") == "loss_confirmed_marker" for r in records)
+                if not has_marker:
+                    records.append({"record_type": "loss_confirmed_marker", "loss_confirmed": True})
             error_detail = str(entry.get("error_detail") or entry.get("error") or "").strip()
             if fetch_status != "ok" and not error_detail:
                 error_detail = "一覧の取得が途中で欠落または失敗しました（再照合が必要）"
@@ -709,7 +736,7 @@ def sync_tool_results_to_observations(db, target_ym, obs_type, *, force=False):
             default="",
         )
         obs_ts = _ts_comparable((existing or {}).get("observed_at") or "")
-        if not force and existing and obs_ts and latest_row_ts and latest_row_ts < obs_ts:
+        if not force and existing and obs_ts and latest_row_ts and latest_row_ts <= obs_ts:
             continue
 
         if obs_type == "applied_list":
@@ -744,7 +771,11 @@ def sync_tool_results_to_observations(db, target_ym, obs_type, *, force=False):
                         }
                     )
             if recs is not None:
-                by_user[uid] = {"fetch_status": "ok", "records": recs}
+                by_user[uid] = {
+                "fetch_status": "ok",
+                "records": recs,
+                "loss_confirmed": status_val == "LOSE",
+            }
         elif obs_type == "elect":
             row = urows[-1]
             c1 = str(row.get("col1", "")).strip()
@@ -768,7 +799,11 @@ def sync_tool_results_to_observations(db, target_ym, obs_type, *, force=False):
                             "sport": "テニス",
                         }
                     )
-            by_user[uid] = {"fetch_status": "ok", "records": recs}
+            by_user[uid] = {
+                "fetch_status": "ok",
+                "records": recs,
+                "loss_confirmed": status_val == "LOSE",
+            }
         elif obs_type == "reserve":
             failed_reason = ""
             recs = []
@@ -795,7 +830,11 @@ def sync_tool_results_to_observations(db, target_ym, obs_type, *, force=False):
             if failed_reason:
                 by_user[uid] = {"fetch_status": "failed", "records": [], "error_detail": failed_reason}
             else:
-                by_user[uid] = {"fetch_status": "ok", "records": recs}
+                by_user[uid] = {
+                "fetch_status": "ok",
+                "records": recs,
+                "loss_confirmed": status_val == "LOSE",
+            }
     if by_user:
         save_site_observations(db, ym, obs_type, by_user)
     return len(by_user)
@@ -1082,6 +1121,13 @@ def get_step5_state(db, target_ym=None):
         formatted["observed_at"] = obs.get("observed_at", "") if obs else ""
 
         if formatted["status"] == "matched":
+            if obs and obs.get("fetch_status") != "ok":
+                formatted["recheck_fetch_failed"] = True
+                formatted["fetch_error"] = obs.get("error_detail") or "今回読取失敗（前回一致を保持）"
+                formatted["last_ok_observed_at"] = obs.get("last_ok_observed_at", "")
+            else:
+                formatted["recheck_fetch_failed"] = False
+                formatted["fetch_error"] = ""
             matched_ops.append(formatted)
         elif formatted["status"] in {"skipped", "excluded"}:
             skipped_ops.append(formatted)

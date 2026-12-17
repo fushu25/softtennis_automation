@@ -71,7 +71,9 @@ def _dump_detail(meta):
 def _is_protected_win_outcome(row):
     """確定操作済み・予約番号入力済み・サイト上で予約確認済みの当選枠は保護する。"""
     detail_meta = _parse_detail(row)
-    if str(row.get("confirm_status") or "").strip() in {"confirmed", "submitted_waiting_reserve"}:
+    if str(row.get("confirm_status") or "").strip() in {"confirmed", "submitted_waiting_reserve", "pending_reflection"}:
+        return True
+    if str(row.get("reservation_status") or "").strip() == "verified_reserved":
         return True
     if str(detail_meta.get("reservation_status") or "").strip() == "verified_reserved":
         return True
@@ -79,6 +81,28 @@ def _is_protected_win_outcome(row):
         return True
     if str(row.get("reservation_no") or "").strip():
         return True
+    return False
+
+
+def _obs_declares_explicit_loss(el_obs, target_ym, parks_by_code, pd, sr, pk):
+    """当落observationが明示的落選記録またはユーザー確認済み落選宣言を含むか。"""
+    if not el_obs or el_obs.get("fetch_status") != "ok":
+        return False
+    for raw in _safe_json_loads(el_obs.get("raw_records_json"), []):
+        if not isinstance(raw, dict):
+            continue
+        if str(raw.get("record_type") or "").strip() == "loss_confirmed_marker":
+            return True
+        if raw.get("loss_confirmed") is True and not str(raw.get("play_date") or "").strip():
+            return True
+        out = str(raw.get("outcome") or "").strip().lower()
+        lbl = str(raw.get("status_label") or raw.get("status") or "").strip()
+        if out in {"lose", "lost"} or lbl in {"落選", "LOSE"}:
+            norm = _normalize_observation_record(raw, target_ym, parks_by_code)
+            if norm and (norm["play_date"], norm["slot_row"], norm["park_code"]) == (pd, sr, pk):
+                return True
+            if not str(raw.get("play_date") or "").strip():
+                return True
     return False
 
 
@@ -194,7 +218,11 @@ def reconcile_lottery_outcomes(db, target_ym=None):
 
         el_obs = elect_obs_by_uid.get(uid)
         rs_obs = reserve_obs_by_uid.get(uid)
-        el_recs = _valid_recs(el_obs)
+        el_recs = [
+            r
+            for r in _valid_recs(el_obs)
+            if r.get("outcome") not in {"lose", "lost"} and r.get("status_label") not in {"落選", "LOSE"}
+        ]
         rs_recs = _valid_recs(rs_obs)
 
         won_in_elect = any((r["play_date"], r["slot_row"], r["park_code"]) == (pd, sr, pk) for r in el_recs)
@@ -202,6 +230,7 @@ def reconcile_lottery_outcomes(db, target_ym=None):
             (r for r in rs_recs if (r["play_date"], r["slot_row"], r["park_code"]) == (pd, sr, pk)),
             None,
         )
+        is_protected_win = bool(prev) and _is_protected_win_outcome(prev)
 
         if matched_res is not None:
             handled_win_keys.add(slot_key)
@@ -231,6 +260,44 @@ def reconcile_lottery_outcomes(db, target_ym=None):
                 secured_courts=1,
                 detail=_dump_detail(detail_meta),
                 observed_at=rs_obs.get("observed_at") or now_str,
+            )
+            continue
+
+        if is_protected_win and not won_in_elect:
+            preserve_rs = str(prev_detail.get("reservation_status") or "").strip()
+            if not preserve_rs or preserve_rs == "not_applicable":
+                preserve_rs = "pending_reflection"
+            err_note = (
+                f"当落結果取得失敗（確定済み枠を保護）: {el_obs.get('error_detail') or '要再確認'}"
+                if (not el_obs or el_obs.get("fetch_status") != "ok")
+                else "確定済み枠が当落一覧から消えたため要確認として保護しました（予約一覧で確認してください）"
+            )
+            detail_meta = {
+                **prev_detail,
+                "op_uid": op_uid,
+                "reservation_status": preserve_rs,
+                "notes": err_note,
+            }
+            db.upsert_lottery_outcome(
+                plan["id"],
+                ym,
+                outcome_uid,
+                user_id=uid,
+                pref_index=pref_idx,
+                play_date=pd,
+                slot_row=sr,
+                park_code=pk,
+                application_no=app_no,
+                result_status="unconfirmed",
+                selected=int(prev.get("selected", 0) or 0),
+                skipped_explicit=int(prev.get("skipped_explicit", 0) or 0),
+                purpose=prev.get("purpose", ""),
+                headcount=prev.get("headcount", ""),
+                confirm_status=prev.get("confirm_status", "confirmed"),
+                reservation_no=prev.get("reservation_no", ""),
+                secured_courts=int(prev.get("secured_courts", 0) or 0),
+                detail=_dump_detail(detail_meta),
+                observed_at=(el_obs.get("observed_at") if el_obs else "") or now_str,
             )
             continue
 
@@ -267,6 +334,7 @@ def reconcile_lottery_outcomes(db, target_ym=None):
         if won_in_elect:
             handled_win_keys.add(slot_key)
             detail_meta = {**prev_detail, "op_uid": op_uid}
+            detail_meta.pop("loss_confirmed", None)
             db.upsert_lottery_outcome(
                 plan["id"],
                 ym,
@@ -289,33 +357,66 @@ def reconcile_lottery_outcomes(db, target_ym=None):
                 observed_at=el_obs.get("observed_at") or now_str,
             )
         else:
-            detail_meta = {**prev_detail, "op_uid": op_uid, "reservation_status": "not_applicable"}
-            db.upsert_lottery_outcome(
-                plan["id"],
-                ym,
-                outcome_uid,
-                user_id=uid,
-                pref_index=pref_idx,
-                play_date=pd,
-                slot_row=sr,
-                park_code=pk,
-                application_no=app_no,
-                result_status="lose",
-                selected=0,
-                skipped_explicit=1,
-                purpose=prev.get("purpose", ""),
-                headcount=prev.get("headcount", ""),
-                confirm_status="not_applicable",
-                reservation_no="",
-                secured_courts=0,
-                detail=_dump_detail(detail_meta),
-                observed_at=el_obs.get("observed_at") or now_str,
+            explicit_loss = _obs_declares_explicit_loss(el_obs, ym, parks_by_code, pd, sr, pk) or (
+                prev.get("result_status") == "lose" and bool(prev_detail.get("loss_confirmed"))
             )
+            if explicit_loss:
+                detail_meta = {**prev_detail, "op_uid": op_uid, "reservation_status": "not_applicable", "loss_confirmed": True}
+                db.upsert_lottery_outcome(
+                    plan["id"],
+                    ym,
+                    outcome_uid,
+                    user_id=uid,
+                    pref_index=pref_idx,
+                    play_date=pd,
+                    slot_row=sr,
+                    park_code=pk,
+                    application_no=app_no,
+                    result_status="lose",
+                    selected=0,
+                    skipped_explicit=1,
+                    purpose=prev.get("purpose", ""),
+                    headcount=prev.get("headcount", ""),
+                    confirm_status="not_applicable",
+                    reservation_no="",
+                    secured_courts=0,
+                    detail=_dump_detail(detail_meta),
+                    observed_at=el_obs.get("observed_at") or now_str,
+                )
+            else:
+                detail_meta = {
+                    **prev_detail,
+                    "op_uid": op_uid,
+                    "notes": "当選一覧に未掲載のため未確認（落選画面を確認後に「落選を確認」を実行してください）",
+                }
+                db.upsert_lottery_outcome(
+                    plan["id"],
+                    ym,
+                    outcome_uid,
+                    user_id=uid,
+                    pref_index=pref_idx,
+                    play_date=pd,
+                    slot_row=sr,
+                    park_code=pk,
+                    application_no=app_no,
+                    result_status="unconfirmed",
+                    selected=int(prev.get("selected", 0) or 0),
+                    skipped_explicit=int(prev.get("skipped_explicit", 0) or 0),
+                    purpose=prev.get("purpose", ""),
+                    headcount=prev.get("headcount", ""),
+                    confirm_status=prev.get("confirm_status", "pending"),
+                    reservation_no=prev.get("reservation_no", ""),
+                    secured_courts=int(prev.get("secured_courts", 0) or 0),
+                    detail=_dump_detail(detail_meta),
+                    observed_at=el_obs.get("observed_at") or now_str,
+                )
 
     for uid, el_obs in elect_obs_by_uid.items():
         if el_obs.get("fetch_status") != "ok":
             continue
         for rec in _valid_recs(el_obs):
+            if rec.get("outcome") in {"lose", "lost"} or rec.get("status_label") in {"落選", "LOSE"}:
+                continue
             slot_key = (uid, rec["play_date"], rec["slot_row"], rec["park_code"])
             if slot_key in handled_win_keys:
                 continue
@@ -396,6 +497,39 @@ def get_step8_state(db, target_ym=None):
         "can_proceed_to_step9": len(won) > 0,
         "can_skip_to_step11": all_lost or (len(won) == 0 and len(outcomes) > 0 and len(unconfirmed) == 0),
     }
+
+
+def confirm_lottery_loss(db, target_ym, outcome_uid, *, note="落選画面で確認済み"):
+    """未確認枠をサイト落選画面で目視確認後に明示的に lose へ確定する。"""
+    ym = str(target_ym or default_target_ym()).strip()
+    plan = db.get_or_create_plan(ym)
+    if plan.get("month_closed_at"):
+        return {"ok": False, "month_closed": True, "message": "この対象月は月締め済みです。", "state": get_step8_state(db, ym)}
+    cur = next((r for r in db.list_lottery_outcomes(plan["id"]) if str(r.get("outcome_uid")) == str(outcome_uid).strip()), None)
+    if not cur:
+        return {"ok": False, "message": "対象の結果が見つかりません。", "state": get_step8_state(db, ym)}
+    if _is_protected_win_outcome(cur):
+        return {
+            "ok": False,
+            "message": "確定操作済みまたは予約番号入力済みの枠は落選に変更できません。",
+            "state": get_step8_state(db, ym),
+        }
+    prev_detail = _parse_detail(cur)
+    detail_meta = {**prev_detail, "reservation_status": "not_applicable", "loss_confirmed": True, "notes": str(note or "落選画面で確認済み")}
+    db.upsert_lottery_outcome(
+        plan["id"],
+        ym,
+        cur["outcome_uid"],
+        result_status="lose",
+        selected=0,
+        skipped_explicit=1,
+        confirm_status="not_applicable",
+        reservation_no="",
+        secured_courts=0,
+        detail=_dump_detail(detail_meta),
+        observed_at=now_jst_tz_iso(),
+    )
+    return {"ok": True, "target_ym": ym, "state": get_step8_state(db, ym)}
 
 
 def get_step9_state(db, target_ym=None):
@@ -588,7 +722,7 @@ def get_step10_state(db, target_ym=None):
     selected = [
         _format_outcome(r, accounts_by_id, parks_by_code)
         for r in db.list_lottery_outcomes(plan["id"])
-        if r.get("result_status") == "won" and int(r.get("selected", 0) or 0) == 1
+        if (r.get("result_status") == "won" or _is_protected_win_outcome(r)) and int(r.get("selected", 0) or 0) == 1
     ]
 
     confirmed_count = 0
@@ -747,7 +881,9 @@ def reconcile_reservations(db, target_ym=None):
 
     outcomes = db.list_lottery_outcomes(plan["id"])
     target_confirm_outcomes = [
-        o for o in outcomes if o.get("result_status") == "won" and int(o.get("selected", 0) or 0) == 1
+        o
+        for o in outcomes
+        if (o.get("result_status") == "won" or _is_protected_win_outcome(o)) and int(o.get("selected", 0) or 0) == 1
     ]
 
     valid_site_records = []
@@ -839,6 +975,7 @@ def reconcile_reservations(db, target_ym=None):
             plan["id"],
             ym,
             cur["outcome_uid"],
+            result_status="won" if new_res_status == "verified_reserved" else cur.get("result_status"),
             reservation_no=res_no,
             secured_courts=secured,
             detail=_dump_detail(detail_meta),
@@ -933,7 +1070,11 @@ def get_step11_state(db, target_ym=None):
         _format_outcome(r, accounts_by_id, parks_by_code)
         for r in db.list_lottery_outcomes(plan["id"])
     ]
-    selected = [o for o in outcomes if o["outcome_status"] == "won" and o["selection_status"] == "confirm"]
+    selected = [
+        o
+        for o in outcomes
+        if (o["outcome_status"] == "won" or _is_protected_win_outcome(o)) and o["selection_status"] == "confirm"
+    ]
 
     verified_items = [o for o in selected if o["reservation_status"] == "verified_reserved"]
     pending_reflection_items = [o for o in selected if o["reservation_status"] == "pending_reflection"]

@@ -1104,16 +1104,27 @@ def mark_night_ops_stopped(db, target_ym, *, reason="ユーザー操作により
         active_exec = str(op.get("active_execution_id") or "").strip()
         if req_exec and active_exec and req_exec != active_exec:
             continue
+        exec_ref = str(req_exec or active_exec).strip()
+        latest_attempt = db.get_latest_op_attempt(op["op_uid"], exec_ref)
+        is_submitting = bool(latest_attempt and str(latest_attempt.get("status") or "").strip() == "submitting")
+        op_target = "unknown" if (target_status == "unknown" or is_submitting) else target_status
+        op_reason = (
+            "送信実行後の未確定枠を結果不明として保護"
+            if (op_target == "unknown" and target_status != "unknown")
+            else reason
+        )
         ok_cas, _ = db.transition_workflow_op_status(
             op["op_uid"],
             ["sending"],
-            target_status,
-            execution_id=str(req_exec or active_exec).strip(),
+            op_target,
+            execution_id=exec_ref,
             expected_execution_id=req_exec or None,
-            last_error=reason,
+            last_error=op_reason,
         )
         if ok_cas:
             count += 1
+            if exec_ref:
+                db.finish_op_attempt(op["op_uid"], exec_ref, status=op_target, detail=op_reason)
     return {"ok": True, "stopped_count": count, "state": get_step7_state(db, ym)}
 
 

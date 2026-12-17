@@ -71,6 +71,7 @@ from core.court_readjustment import (
 )
 from core.court_results import (
     close_monthly_workflow,
+    confirm_lottery_loss,
     get_monthly_resume_summary,
     get_step8_state as build_step8_state,
     get_step9_state as build_step9_state,
@@ -227,9 +228,9 @@ class WebLauncherAPI:
             ym = meta.get("target_ym") or self.target_ym
             phase = meta.get("alloc_phase") or "evening"
             exec_id = meta.get("execution_id")
-            unresolved_as = "stopped" if stop_kind == "stop" else "unknown"
+            unresolved_as = "unknown"
             reason = (
-                "ユーザー操作により停止"
+                "ユーザー操作停止時の未確定枠を保護"
                 if stop_kind == "stop"
                 else f"ツール終了(code={return_code})時の未確定枠を保護"
             )
@@ -1687,6 +1688,13 @@ class WebLauncherAPI:
         ym = str(target_ym or self.target_ym or default_target_ym()).strip()
         try:
             return reconcile_lottery_outcomes(self._db(), ym)
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def confirm_lottery_loss(self, target_ym, outcome_uid, note="落選画面で確認済み"):
+        ym = str(target_ym or self.target_ym or default_target_ym()).strip()
+        try:
+            return confirm_lottery_loss(self._db(), ym, outcome_uid, note=note)
         except Exception as exc:
             return {"ok": False, "message": str(exc)}
 

@@ -39,6 +39,7 @@ from core.court_readjustment import (
 )
 from core.court_results import (
     close_monthly_workflow,
+    confirm_lottery_loss,
     get_monthly_resume_summary,
     get_step8_state,
     get_step9_state,
@@ -468,17 +469,17 @@ class MonthlyWorkflowBoundaryTests(unittest.TestCase):
             # 1001 は取得失敗(未確認)、他は落選 -> all_lost は False
             elect_obs = {
                 "1001": {"fetch_status": "failed", "error_detail": "タイムアウト"},
-                "1002": {"fetch_status": "ok", "records": []},
-                "1003": {"fetch_status": "ok", "records": []},
-                "1004": {"fetch_status": "ok", "records": []},
+                "1002": {"fetch_status": "ok", "records": [], "loss_confirmed": True},
+                "1003": {"fetch_status": "ok", "records": [], "loss_confirmed": True},
+                "1004": {"fetch_status": "ok", "records": [], "loss_confirmed": True},
             }
             save_site_observations(db, "2027-01", "elect", elect_obs)
             st8_unconf = reconcile_lottery_outcomes(db, "2027-01")["state"]
             self.assertFalse(st8_unconf["summary"]["all_lost"])
             self.assertGreater(st8_unconf["summary"]["unconfirmed_count"], 0)
 
-            # 1001 も ok (当選0件) になると初めて all_lost = True (0面終了候補)
-            save_site_observations(db, "2027-01", "elect", {"1001": {"fetch_status": "ok", "records": []}})
+            # 1001 も ok (明示的な落選確認あり) になると初めて all_lost = True (0面終了候補)
+            save_site_observations(db, "2027-01", "elect", {"1001": {"fetch_status": "ok", "records": [], "loss_confirmed": True}})
             st8_lost = reconcile_lottery_outcomes(db, "2027-01")["state"]
             self.assertTrue(st8_lost["summary"]["all_lost"])
             self.assertTrue(st8_lost["can_skip_to_step11"])
@@ -581,13 +582,13 @@ class MonthlyWorkflowBoundaryTests(unittest.TestCase):
             h19_op = [o for o in ops if o["play_date"] == "2027-01-13" and o["park_code"] == "hikari" and o["slot_row"] == 6][0]
             s19_op = [o for o in ops if o["play_date"] == "2027-01-15" and o["park_code"] == "sarue" and o["slot_row"] == 6][0]
 
-            elect_by_u = {u: [] for u in ("1001", "1002", "1003", "1004")}
+            elect_by_u = {u: {"fetch_status": "ok", "records": [], "loss_confirmed": True} for u in ("1001", "1002", "1003", "1004")}
             for o in (h17_op, h19_op, s19_op):
-                elect_by_u[o["user_id"]].append(
+                elect_by_u[o["user_id"]]["records"].append(
                     {"user_id": o["user_id"], "play_date": o["play_date"], "slot_row": o["slot_row"], "park_code": o["park_code"], "sport": "テニス"}
                 )
             # 1/13 hikari 19時にもう1件予定外当選(1004)を加えて希望1面に対し2件選択(超過1面)にする
-            elect_by_u["1004"].append(
+            elect_by_u["1004"]["records"].append(
                 {"user_id": "1004", "play_date": "2027-01-13", "slot_row": 6, "park_code": "hikari", "sport": "テニス"}
             )
             save_site_observations(db, "2027-01", "elect", elect_by_u)
@@ -809,15 +810,15 @@ class MonthlyWorkflowBoundaryTests(unittest.TestCase):
             keep_evening_without_changes(db, "2027-01")
 
             # まず全件落選の場合は resume summary が Step 11 へ誘導することを確認
-            elect_lost = {u: [] for u in ("1001", "1002", "1003", "1004")}
+            elect_lost = {u: {"fetch_status": "ok", "records": [], "loss_confirmed": True} for u in ("1001", "1002", "1003", "1004")}
             save_site_observations(db, "2027-01", "elect", elect_lost)
             reconcile_lottery_outcomes(db, "2027-01")
             res_lost = get_monthly_resume_summary(db, "2027-01", today=d_dec10)
             self.assertEqual(res_lost["current_step"], 11)
 
             # 1件当選を確定→予約確認→保護→月締め
-            elect_one_win = {u: [] for u in ("1001", "1002", "1003", "1004")}
-            elect_one_win[ops1[0]["user_id"]].append(
+            elect_one_win = {u: {"fetch_status": "ok", "records": [], "loss_confirmed": True} for u in ("1001", "1002", "1003", "1004")}
+            elect_one_win[ops1[0]["user_id"]]["records"].append(
                 {"play_date": ops1[0]["play_date"], "slot_row": ops1[0]["slot_row"], "park_code": ops1[0]["park_code"]}
             )
             save_site_observations(db, "2027-01", "elect", elect_one_win)
@@ -840,6 +841,111 @@ class MonthlyWorkflowBoundaryTests(unittest.TestCase):
             # 月締め後は更新操作がロックされる
             self.assertFalse(record_win_confirmation(db, "2027-01", w_uid, status="skipped")["ok"])
             self.assertFalse(record_evening_op_outcome(db, "2027-01", ops1[0]["op_uid"], outcome="stopped")["ok"])
+
+    def test_16_priority_abc_incomplete_lists_protected_wins_and_stop_boundaries(self):
+        """重要監査A/B/C: 不完全一覧の既存状態保護、当選保護・明示落選確認、送信開始直後停止のunknown保護。"""
+        d_dec10 = datetime.date(2026, 12, 10)
+        with tempfile.TemporaryDirectory() as tmp:
+            db = LocalDatabase(Path(tmp) / "test.db")
+            _seed_jan2027_4evening_1night(db, "2027-01", today=d_dec10)
+
+            # Priority C: 送信開始後、op1だけ sendLotApply 直前(submitting)へ進めた状態で停止すると
+            # op1 は unknown へ保護され、未送信の op2 は stopped になる。さらに同アカウントの再送も抑止される。
+            run1 = start_evening_submission(db, "2027-01", today=d_dec10)
+            self.assertTrue(run1["ok"], run1)
+            exec_id = run1["execution_id"]
+            aoki_ops = sorted(
+                [o for o in run1["queued_ops"] if o["user_id"] == "1001"],
+                key=lambda r: int(r["pref_index"]),
+            )
+            self.assertEqual(len(aoki_ops), 2)
+            db.mark_op_attempt_submitting(aoki_ops[0]["op_uid"], exec_id, detail="sendLotApply 実行中")
+            stop_res = mark_evening_ops_stopped(db, "2027-01", unresolved_as="stopped", execution_id=exec_id)
+            self.assertTrue(stop_res["ok"])
+            op0_after = db.get_workflow_op(aoki_ops[0]["op_uid"])
+            op1_after = db.get_workflow_op(aoki_ops[1]["op_uid"])
+            self.assertEqual(op0_after["status"], "unknown")
+            self.assertEqual(op1_after["status"], "stopped")
+
+            run2 = start_evening_submission(db, "2027-01", resume_only=True, today=d_dec10)
+            queued_ids = {o["op_uid"] for o in run2.get("queued_ops", [])}
+            self.assertNotIn(aoki_ops[0]["op_uid"], queued_ids)
+            self.assertNotIn(aoki_ops[1]["op_uid"], queued_ids)
+
+            # 全枠 matched にしたうえで Priority A を検証（再取得失敗でも matched を維持し見送り対象にしない）
+            all_ops = get_step4_state(db, "2027-01", today=d_dec10)["ops"]
+            for op in all_ops:
+                db.upsert_workflow_op(op["op_uid"], op["plan_id"], "2027-01", phase="evening", status="matched")
+            save_site_observations(
+                db,
+                "2027-01",
+                "applied_list",
+                {"1001": {"fetch_status": "failed", "records": [], "error_detail": "取得失敗"}},
+            )
+            st5 = reconcile_evening_applications(db, "2027-01")["state"]
+            self.assertEqual(st5["summary"]["missing_count"], 0)
+            aoki_matched = [o for o in st5["matched_ops"] if o["user_id"] == "1001"]
+            self.assertEqual(len(aoki_matched), 2)
+            self.assertTrue(all(o.get("recheck_fetch_failed") for o in aoki_matched))
+
+            # Priority B: 当選表のみで 0件なら unconfirmed、明示的 confirm_lottery_loss で lose 化
+            keep_evening_without_changes(db, "2027-01")
+            save_site_observations(
+                db,
+                "2027-01",
+                "elect",
+                {
+                    "1001": {"fetch_status": "ok", "records": [
+                        {"play_date": aoki_ops[0]["play_date"], "slot_row": aoki_ops[0]["slot_row"], "park_code": aoki_ops[0]["park_code"]}
+                    ]},
+                    "1002": {"fetch_status": "ok", "records": []},
+                    "1003": {"fetch_status": "ok", "records": []},
+                    "1004": {"fetch_status": "ok", "records": []},
+                },
+            )
+            st8 = reconcile_lottery_outcomes(db, "2027-01")["state"]
+            self.assertEqual(st8["summary"]["won_count"], 1)
+            self.assertEqual(st8["summary"]["lose_count"], 0)
+            self.assertGreaterEqual(st8["summary"]["unconfirmed_count"], 7)
+
+            # 非保護 unconfirmed 枠を手動で落選確認できる
+            unconf_uid = st8["unconfirmed_outcomes"][0]["outcome_uid"]
+            conf_loss = confirm_lottery_loss(db, "2027-01", unconf_uid)
+            self.assertTrue(conf_loss["ok"], conf_loss)
+            self.assertEqual(conf_loss["state"]["summary"]["lose_count"], 1)
+
+            # 当選枠を確定(予約番号入力済み)にした後、当選一覧が空になっても confirm_status / reservation_no を保持して保護する
+            win_uid = st8["won_outcomes"][0]["outcome_uid"]
+            toggle_win_selection(db, "2027-01", win_uid, "confirm")
+            record_win_confirmation(
+                db,
+                "2027-01",
+                win_uid,
+                status="confirmed",
+                purpose="部活練習",
+                people_count=6,
+                reservation_no="R-PROTECT-1",
+            )
+            save_site_observations(db, "2027-01", "elect", {"1001": {"fetch_status": "ok", "records": []}})
+            st8_after = reconcile_lottery_outcomes(db, "2027-01")["state"]
+            protected_row = next(o for o in st8_after["outcomes"] if o["outcome_uid"] == win_uid)
+            self.assertEqual(protected_row["outcome_status"], "unconfirmed")
+            self.assertEqual(protected_row["confirm_status"], "confirmed")
+            self.assertEqual(protected_row["reservation_no"], "R-PROTECT-1")
+            self.assertFalse(confirm_lottery_loss(db, "2027-01", win_uid)["ok"])
+
+            # 保護中でも Step 10/11 に残り、reserve 一致で won + verified_reserved へ戻る
+            self.assertEqual(len(get_step10_state(db, "2027-01")["items"]), 1)
+            save_site_observations(
+                db,
+                "2027-01",
+                "reserve",
+                {"1001": [{"play_date": aoki_ops[0]["play_date"], "slot_row": aoki_ops[0]["slot_row"], "park_code": aoki_ops[0]["park_code"], "application_no": "R-PROTECT-1"}]},
+            )
+            st11 = reconcile_reservations(db, "2027-01")["state"]
+            self.assertEqual(st11["summary"]["verified_count"], 1)
+            restored = next(o for o in get_step8_state(db, "2027-01")["outcomes"] if o["outcome_uid"] == win_uid)
+            self.assertEqual(restored["outcome_status"], "won")
 
 
 if __name__ == "__main__":

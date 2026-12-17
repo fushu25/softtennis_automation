@@ -21,6 +21,8 @@ if str(ROOT_DIR) not in sys.path:
 from core.browser import BaseBrowser
 from core.errors import (
     LoginSkipError,
+    StopRequestedError,
+    SubmissionOutcomeUnknownError,
     is_transient_site_error,
     is_transient_site_error_text,
 )
@@ -300,22 +302,32 @@ class LotteryBrowser(BaseBrowser):
         self.wait_for_confirm_page()
         return self.extract_confirm_entry()
 
-    def submit_application(self, pref_index):
+    def submit_application(self, pref_index, before_submit=None):
         # 確認ページの申込み候補が遅れて表示される環境では、候補が揃うまで待つ。
         self.select_by_id(Locators.APPLY, f"{pref_index}-1", wait_option=True)
         self.pause_between_apply_steps()
-        self.safe_js("sendLotApply(document.form1, gLotWInstLotApplyAction);")
-        self.pause_between_apply_steps()
+        cb = before_submit or getattr(self, "_before_submit_hook", None)
+        if callable(cb):
+            cb(pref_index)
         try:
-            # 以前の「続けて申込み」による遷移を、完了表示の読み取りに置き換える。
-            # ここで初回の確認アラートに遭遇する場合の挙動は従来どおりとし、
-            # 続くボタン操作と確認アラートの許可は待機ループで行う。
-            if self.is_application_complete():
-                return
-        except UnexpectedAlertPresentException:
-            pass
-        self.pause_between_apply_steps()
-        self.wait_for_application_complete()
+            self.safe_js("sendLotApply(document.form1, gLotWInstLotApplyAction);")
+            self.pause_between_apply_steps()
+            try:
+                # 以前の「続けて申込み」による遷移を、完了表示の読み取りに置き換える。
+                # ここで初回の確認アラートに遭遇する場合の挙動は従来どおりとし、
+                # 続くボタン操作と確認アラートの許可は待機ループで行う。
+                if self.is_application_complete():
+                    return
+            except UnexpectedAlertPresentException:
+                pass
+            self.pause_between_apply_steps()
+            self.wait_for_application_complete()
+        except SubmissionOutcomeUnknownError:
+            raise
+        except Exception as exc:
+            raise SubmissionOutcomeUnknownError(
+                f"送信実行後の完了確認に失敗しました: {type(exc).__name__}: {exc}"
+            ) from exc
 
     def find_confirm_tds(self):
         tables = self.driver.find_elements(By.CSS_SELECTOR, Locators.CONFIRM_TABLE)
@@ -494,7 +506,14 @@ class AccountWorker(BrowserWorkerBase):
                         if idx > 0:
                             # 前の希望は既にDONE。復帰に失敗しても再試行は今回の希望から。
                             self.browser.continue_application()
-                        expected = self.browser.apply_lottery(user_id, spec)
+                        if hasattr(self.progress, "mark_submitting"):
+                            self.browser._before_submit_hook = (
+                                lambda p_idx, sp=spec: self.progress.mark_submitting(user_id, p_idx, sp)
+                            )
+                        try:
+                            expected = self.browser.apply_lottery(user_id, spec)
+                        finally:
+                            self.browser._before_submit_hook = None
                         self.progress.append_progress(
                             user_id,
                             spec.pref_index,
@@ -503,6 +522,25 @@ class AccountWorker(BrowserWorkerBase):
                             "",
                             row_index,
                         )
+                    except SubmissionOutcomeUnknownError as e:
+                        self.progress.append_progress(
+                            user_id,
+                            spec.pref_index,
+                            "UNKNOWN",
+                            None,
+                            f"結果不明: {e}",
+                            row_index,
+                        )
+                        print(f"❓ {user_id}: 第{spec.pref_index}希望は送信後の結果不明のため再試行しません ({e})")
+                        for rem in pending_entries[idx + 1:]:
+                            if hasattr(self.progress, "mark_stopped_before_submit"):
+                                self.progress.mark_stopped_before_submit(
+                                    user_id,
+                                    rem.pref_index,
+                                    "前希望の送信結果が不明のため送信を停止しました",
+                                )
+                        self.recover_browser_to_top(user_id)
+                        return
                     except Exception as e:
                         remaining_entries = pending_entries[idx:]
                         raise e
@@ -512,11 +550,17 @@ class AccountWorker(BrowserWorkerBase):
                 self.recover_browser_to_top(user_id)
 
             except Exception as e:
-                retries += 1
                 pending_entries = remaining_entries
-                if should_stop():
+                if isinstance(e, StopRequestedError) or should_stop():
+                    for spec in pending_entries:
+                        if hasattr(self.progress, "mark_stopped_before_submit"):
+                            self.progress.mark_stopped_before_submit(user_id, spec.pref_index)
                     return
+                retries += 1
                 if self.stop_for_network_error(user_id, e, "処理中"):
+                    for spec in pending_entries:
+                        if hasattr(self.progress, "mark_stopped_before_submit"):
+                            self.progress.mark_stopped_before_submit(user_id, spec.pref_index, "ネットワークエラーにより停止")
                     return
                 alert_text = self.browser.consume_alert_text()
                 transient_site_error = is_transient_site_error(e) or is_transient_site_error_text(alert_text)
@@ -525,9 +569,15 @@ class AccountWorker(BrowserWorkerBase):
                     print(f"⚠ {user_id}: サイト一時エラー → 再試行（{detail}）")
                     self.recover_browser_to_top(user_id)
                     if should_stop():
+                        for spec in pending_entries:
+                            if hasattr(self.progress, "mark_stopped_before_submit"):
+                                self.progress.mark_stopped_before_submit(user_id, spec.pref_index)
                         return
                     if retries >= self.config.max_retries_per_user:
                         print(f"⏸ {user_id}: サイト一時エラーが続いたため未実行扱いにします")
+                        for spec in pending_entries:
+                            if hasattr(self.progress, "mark_stopped_before_submit"):
+                                self.progress.mark_stopped_before_submit(user_id, spec.pref_index, f"サイト一時エラー: {detail}")
                         return
                     time.sleep(1)
                     continue
@@ -621,6 +671,8 @@ class LotteryRunner:
         )
 
         if should_stop():
+            if hasattr(self.sheets, "mark_apply_stopped_before_submit"):
+                self.sheets.mark_apply_stopped_before_submit(note="ユーザー操作により停止")
             print("⏸ 停止しました。保存済み進捗を保持しています。")
             return
         self.progress.flush_progress_to_output(row_index_by_user)

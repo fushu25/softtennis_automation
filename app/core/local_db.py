@@ -2308,6 +2308,65 @@ class LocalDatabase:
                 (str(status), str(application_no or ""), str(application_no or ""), str(detail or ""), now, str(op_uid).strip(), str(execution_id or "")),
             )
 
+    def mark_op_attempt_submitting(self, op_uid, execution_id, *, detail="sendLotApply 実行中"):
+        now = now_jst_tz_iso()
+        uid_key = str(op_uid).strip()
+        exec_key = str(execution_id or "").strip()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE monthly_op_attempts
+                SET status = 'submitting',
+                    detail = CASE WHEN ? != '' THEN ? ELSE detail END,
+                    finished_at = ''
+                WHERE id = (
+                    SELECT id FROM monthly_op_attempts
+                    WHERE op_uid = ? AND execution_id = ?
+                    ORDER BY id DESC LIMIT 1
+                )
+                """,
+                (str(detail or ""), str(detail or ""), uid_key, exec_key),
+            )
+            if cur.rowcount == 0:
+                max_no = conn.execute(
+                    "SELECT COALESCE(MAX(attempt_no), 0) FROM monthly_op_attempts WHERE op_uid = ?",
+                    (uid_key,),
+                ).fetchone()[0]
+                conn.execute(
+                    """
+                    INSERT INTO monthly_op_attempts (
+                        op_uid, execution_id, attempt_no, mode, status,
+                        application_no, detail, started_at, finished_at
+                    )
+                    VALUES (?, ?, ?, 'site', 'submitting', '', ?, ?, '')
+                    """,
+                    (uid_key, exec_key, int(max_no) + 1, str(detail or ""), now),
+                )
+
+    def get_latest_op_attempt(self, op_uid, execution_id=""):
+        uid_key = str(op_uid).strip()
+        exec_key = str(execution_id or "").strip()
+        with self._connect() as conn:
+            if exec_key:
+                row = conn.execute(
+                    """
+                    SELECT * FROM monthly_op_attempts
+                    WHERE op_uid = ? AND execution_id = ?
+                    ORDER BY id DESC LIMIT 1
+                    """,
+                    (uid_key, exec_key),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT * FROM monthly_op_attempts
+                    WHERE op_uid = ?
+                    ORDER BY id DESC LIMIT 1
+                    """,
+                    (uid_key,),
+                ).fetchone()
+            return dict(row) if row else None
+
     def list_op_attempts(self, op_uid=None):
         with self._connect() as conn:
             if op_uid is not None:

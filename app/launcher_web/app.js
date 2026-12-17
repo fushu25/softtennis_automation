@@ -2841,20 +2841,29 @@ function renderStep5(data) {
     pending: '未送信',
     applied: '送信済み',
   };
-  const issues = [...(data.missing_ops || []), ...(data.unverified_ops || []), ...(data.fetch_failed_ops || [])];
+  const recheckFailedMatched = (data.matched_ops || [])
+    .filter((op) => op.recheck_fetch_failed)
+    .map((op) => ({ ...op, _recheckKeep: true }));
+  const issues = [...(data.missing_ops || []), ...(data.unverified_ops || []), ...(data.fetch_failed_ops || []), ...recheckFailedMatched];
   const issuesCard = qs('step5-issues-card');
   const issuesBody = qs('step5-issues-tbody');
   if (issuesCard && issuesBody) {
     issuesCard.classList.toggle('hidden', issues.length === 0);
     issuesBody.innerHTML = issues
-      .map(
-        (op) => `<tr data-op-uid="${escapeHtml(op.op_uid)}">
+      .map((op) => {
+        const badgeLabel = op._recheckKeep
+          ? '今回読取失敗（前回一致を保持）'
+          : (step5IssueLabels[op.status] || op.status);
+        const actionCell = op._recheckKeep
+          ? '<span class="cell-subline">再取得で確認</span>'
+          : '<button type="button" class="btn btn-ghost btn-sm s5-skip-btn">今回は見送る</button>';
+        return `<tr data-op-uid="${escapeHtml(op.op_uid)}">
           <td>${escapeHtml(op.owner_name || op.user_id)} <span class="cell-subline cell-mono">${escapeHtml(op.user_id)}</span></td>
           <td class="nowrap">${escapeHtml(formatShortDate(op.play_date))} ${escapeHtml(op.slot_label)} ${escapeHtml(formatParkName(op.park_name))}</td>
-          <td><span class="ds-badge ds-badge-warn">${escapeHtml(step5IssueLabels[op.status] || op.status)}</span> <span class="cell-subline">${escapeHtml(op.fetch_error || op.last_error || '')}</span></td>
-          <td><button type="button" class="btn btn-ghost btn-sm s5-skip-btn">今回は見送る</button></td>
-        </tr>`
-      )
+          <td><span class="ds-badge ds-badge-warn">${escapeHtml(badgeLabel)}</span> <span class="cell-subline">${escapeHtml(op.fetch_error || op.last_error || '')}</span></td>
+          <td>${actionCell}</td>
+        </tr>`;
+      })
       .join('');
     issuesBody.querySelectorAll('.s5-skip-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -3256,15 +3265,39 @@ function renderStep8(data) {
   tbody.innerHTML = rows
     .map((o) => {
       const [cls, lbl] = stMap[o.outcome_status] || ['ds-badge-neutral', o.outcome_status];
+      const isProtected =
+        o.confirm_status === 'confirmed'
+        || o.confirm_status === 'submitted_waiting_reserve'
+        || o.confirm_status === 'pending_reflection'
+        || o.reservation_status === 'verified_reserved'
+        || Boolean(o.reservation_no);
+      const resText = o.reservation_status === 'verified_reserved'
+        ? 'すでに予約確認済み'
+        : (isProtected ? '確定操作済み（保護中）' : '—');
+      const noteCell = (o.outcome_status === 'unconfirmed' && !isProtected)
+        ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span>${escapeHtml(o.notes || '')}</span><button type="button" class="btn btn-ghost btn-sm s8-confirm-loss-btn" data-outcome-uid="${escapeHtml(o.outcome_uid)}">落選を確認</button></div>`
+        : escapeHtml(o.notes || '');
       return `<tr>
         <td>${escapeHtml(o.owner_name || o.user_id)} <span class="cell-subline cell-mono">${escapeHtml(o.user_id)}</span></td>
         <td class="nowrap">${escapeHtml(formatShortDate(o.play_date))} ${escapeHtml(o.slot_label)} ${escapeHtml(formatParkName(o.park_name))}</td>
         <td><span class="ds-badge ${cls}">${escapeHtml(lbl)}</span></td>
-        <td>${escapeHtml(o.reservation_status === 'verified_reserved' ? 'すでに予約確認済み' : '—')}</td>
-        <td class="cell-subline">${escapeHtml(o.notes || '')}</td>
+        <td>${escapeHtml(resText)}</td>
+        <td class="cell-subline">${noteCell}</td>
       </tr>`;
     })
     .join('');
+  tbody.querySelectorAll('.s8-confirm-loss-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const outcomeUid = btn.dataset.outcomeUid || '';
+      if (!outcomeUid) return;
+      const res = await window.pywebview.api.confirm_lottery_loss(state.targetYm, outcomeUid, '落選画面で確認済み');
+      if (!res || !res.ok) {
+        await showAlert('落選確定できません', (res && res.message) || '状態を確認してください。');
+      }
+      if (res && res.state) renderStep8(res.state);
+      await loadMonthlyResumeSummary();
+    });
+  });
 }
 
 async function loadStep8() {

@@ -7,6 +7,10 @@ class StopRequestedError(RuntimeError):
     """停止要求により処理を中断した。業務エラーとして再試行しない。"""
 
 
+class SubmissionOutcomeUnknownError(RuntimeError):
+    """送信実行後の結果確認に失敗し、到達済みかどうか不明。自動再試行しない。"""
+
+
 class LoginSkipError(Exception):
     def __init__(self, reason, kind="login"):
         super().__init__(reason)

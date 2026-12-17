@@ -66,7 +66,7 @@ def _row_to_result_dict(tool_key, row, row_order):
         elif col1:
             status = "WIN"
         else:
-            status = "LOSE"
+            status = "UNCONFIRMED"
 
     return {
         "user_id": user_id,
@@ -415,6 +415,7 @@ class LocalDBStorageClient:
             "DONE": "completed_screen",
             "SKIP": "skipped",
             "ERROR": "retryable",
+            "UNKNOWN": "unknown",
         }
         exec_env = os.getenv("LOTTERY_EXECUTION_ID", "").strip()
         target_phases = {"evening", "night"} if self.alloc_phase == "all" else {self.alloc_phase}
@@ -465,6 +466,64 @@ class LocalDBStorageClient:
                     execution_id=exec_ref,
                     error=memo,
                 )
+
+    def mark_apply_submitting(self, user_id, pref_index, note="送信実行開始"):
+        if self.tool_key != "apply":
+            return
+        if os.getenv("LOTTERY_WORKFLOW_STRICT", "").strip() != "1":
+            return
+        plan = self.db.get_or_create_plan(self.target_ym)
+        if plan.get("month_closed_at"):
+            return
+        exec_env = os.getenv("LOTTERY_EXECUTION_ID", "").strip()
+        target_phases = {"evening", "night"} if self.alloc_phase == "all" else {self.alloc_phase}
+        uid = str(user_id).strip()
+        pref = int(pref_index)
+        for op in self.db.list_workflow_ops(plan["id"], include_superseded=False):
+            if op.get("phase") not in target_phases or op.get("status") != "sending":
+                continue
+            if str(op.get("user_id", "")).strip() != uid or int(op.get("pref_index", 0) or 0) != pref:
+                continue
+            active_exec = str(op.get("active_execution_id") or "").strip()
+            if exec_env and active_exec != exec_env:
+                continue
+            self.db.mark_op_attempt_submitting(op["op_uid"], exec_env or active_exec, detail=note)
+
+    def mark_apply_stopped_before_submit(self, user_id=None, pref_index=None, note="ユーザー操作により停止"):
+        if self.tool_key != "apply":
+            return
+        if os.getenv("LOTTERY_WORKFLOW_STRICT", "").strip() != "1":
+            return
+        plan = self.db.get_or_create_plan(self.target_ym)
+        if plan.get("month_closed_at"):
+            return
+        exec_env = os.getenv("LOTTERY_EXECUTION_ID", "").strip()
+        target_phases = {"evening", "night"} if self.alloc_phase == "all" else {self.alloc_phase}
+        uid_filter = str(user_id).strip() if user_id is not None else None
+        pref_filter = int(pref_index) if pref_index is not None else None
+        for op in self.db.list_workflow_ops(plan["id"], include_superseded=False):
+            if op.get("phase") not in target_phases or op.get("status") != "sending":
+                continue
+            if uid_filter is not None and str(op.get("user_id", "")).strip() != uid_filter:
+                continue
+            if pref_filter is not None and int(op.get("pref_index", 0) or 0) != pref_filter:
+                continue
+            active_exec = str(op.get("active_execution_id") or "").strip()
+            if exec_env and active_exec != exec_env:
+                continue
+            latest = self.db.get_latest_op_attempt(op["op_uid"], exec_env or active_exec)
+            if latest and str(latest.get("status") or "").strip() == "submitting":
+                continue
+            ok_cas, _ = self.db.transition_workflow_op_status(
+                op["op_uid"],
+                ["sending"],
+                "stopped",
+                execution_id=exec_env or active_exec,
+                expected_execution_id=exec_env or None,
+                last_error=note,
+            )
+            if ok_cas:
+                self.db.finish_op_attempt(op["op_uid"], exec_env or active_exec, status="stopped", detail=note)
 
     def _sync_workflow_observations(self):
         if self.tool_key not in {"applied_list", "elect", "reserve"}:

@@ -85,6 +85,8 @@ class LotteryResultBrowser(BaseBrowser):
                 date_text = tds[1].get_text(" ", strip=True)
                 time_text = tds[2].get_text(" ", strip=True)
                 row_data += [date_text, time_text, place_text]
+        if len(row_data) == 1:
+            return [user_id, "読取失敗", "", "", "", "", ""]
         return row_data
 
 

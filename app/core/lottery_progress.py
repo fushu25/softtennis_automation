@@ -195,9 +195,9 @@ class SimpleProgressTracker:
 
 
 class LotteryProgressTracker:
-    DONE_STATUSES = {"DONE", "SKIP"}
-    # 中断時の古いERRORやバッファの再送で、完了記録を失わない。
-    STATUS_PRIORITY = {"ERROR": 0, "SKIP": 1, "DONE": 2}
+    DONE_STATUSES = {"DONE", "SKIP", "UNKNOWN"}
+    # 中断時の古いERRORやバッファの再送で、完了・結果不明記録を失わない。
+    STATUS_PRIORITY = {"ERROR": 0, "SKIP": 1, "UNKNOWN": 2, "DONE": 3}
 
     def __init__(self, sheets, output_header, format_entry_func):
         self.sheets = sheets
@@ -274,6 +274,14 @@ class LotteryProgressTracker:
     def is_done(self, user_id, pref_index):
         with self._lock:
             return self.progress_key(user_id, pref_index) in self.done_entries
+
+    def mark_submitting(self, user_id, pref_index, expected_entry=None, note="送信実行開始"):
+        if hasattr(self.sheets, "mark_apply_submitting"):
+            self.sheets.mark_apply_submitting(user_id, pref_index, note=note)
+
+    def mark_stopped_before_submit(self, user_id, pref_index, note="ユーザー操作により停止"):
+        if hasattr(self.sheets, "mark_apply_stopped_before_submit"):
+            self.sheets.mark_apply_stopped_before_submit(user_id, pref_index, note=note)
 
     def append_progress(self, user_id, pref_index, status, expected_entry, note, row_index):
         with self._lock:

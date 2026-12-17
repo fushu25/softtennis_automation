@@ -123,12 +123,54 @@ class ApplyListChecks(unittest.TestCase):
     def test_unrelated_table_outside_application_is_ignored(self):
         html = '<table class="table sp-block-table"><tr><td>other</td></tr></table>'
         self.assertEqual(self.extract(html + FIXTURE.read_text()), self.extract(FIXTURE.read_text()))
-        self.assertEqual(self.extract(html), ["test-user"] + [""] * 6)
+        self.assertEqual(self.extract(html), ["test-user", "取得失敗", "", "", "", "", ""])
 
     def test_output_still_contains_at_most_two_tennis_entries(self):
         soup = BeautifulSoup(FIXTURE.read_text(), "html.parser")
         soup.select_one("tbody").append(copy.copy(soup.select("tbody tr")[-1]))
         self.assertEqual(len(self.extract(str(soup))), 7)
+
+    def test_incomplete_or_header_only_tables_return_sentinel_errors(self):
+        # 申し込み内容確認: メニューテーブルのみ / 見出しのみ / 列欠損 / 明示的0件文言
+        self.assertEqual(
+            self.extract('<table class="menu"><tr><td>メニュー</td></tr></table>'),
+            ["test-user", "取得失敗", "", "", "", "", ""],
+        )
+        self.assertEqual(
+            self.extract('<section id="lottery-application"><table class="table sp-block-table"><tr><th>競技</th></tr></table></section>'),
+            ["test-user", "取得失敗", "", "", "", "", ""],
+        )
+        self.assertEqual(
+            self.extract('<section id="lottery-application"><table class="table sp-block-table"><tr><th>競技</th></tr><tr><td>壊れ</td></tr></table></section>'),
+            ["test-user", "取得失敗", "", "", "", "", ""],
+        )
+        self.assertEqual(
+            self.extract('<p>該当する申込みはありません。</p>'),
+            ["test-user"] + [""] * 6,
+        )
+
+        # 抽選当落: 見出しのみは読取失敗、明示文言のみ0件
+        elect_mod = importlib.import_module("tools.抽選当落")
+        elect_b = object.__new__(elect_mod.LotteryResultBrowser)
+        elect_b.driver = SimpleNamespace(
+            page_source='<table class="table sp-block-table"><tr><th>公園</th><th>日付</th><th>時間</th></tr></table>'
+        )
+        self.assertEqual(
+            elect_b.extract_lottery("test-user"),
+            ["test-user", "読取失敗", "", "", "", "", ""],
+        )
+        elect_b.driver.page_source = "<p>該当する抽選はありません。</p>"
+        self.assertEqual(elect_b.extract_lottery("test-user"), ["test-user"] + [""] * 6)
+
+        # 予約確認: 見出しのみは取得失敗、明示文言のみ0件
+        res_mod = importlib.import_module("tools.予約確認")
+        res_b = object.__new__(res_mod.ReservationBrowser)
+        res_b.driver = SimpleNamespace(
+            page_source='<table class="table sp-block-table"><thead><tr><th>A</th></tr></thead><tbody></tbody></table>'
+        )
+        self.assertEqual(res_b.extract_reservation("test-user"), [["test-user", "取得失敗", "", ""]])
+        res_b.driver.page_source = "<p>該当する予約はありません。</p>"
+        self.assertEqual(res_b.extract_reservation("test-user"), [["test-user", "", "", ""]])
 
 
 class MemorySheets(SheetsClient):

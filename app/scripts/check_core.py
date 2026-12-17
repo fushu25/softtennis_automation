@@ -375,7 +375,7 @@ class LotteryCompletionChecks(unittest.TestCase):
         def apply(user, spec):
             events.append(("apply", spec.pref_index))
             if submit_failure:
-                raise TimeoutError("申込み完了ページを確認できませんでした")
+                raise self.module.SubmissionOutcomeUnknownError("申込み完了ページを確認できませんでした")
             return {"place": "猿江", "date": "10/1", "time": "17:00-19:00"}
 
         def record(user, pref, status, expected, note, row):
@@ -411,9 +411,28 @@ class LotteryCompletionChecks(unittest.TestCase):
         self.assertEqual(records, [(1, "DONE"), (2, "ERROR")])
 
     def test_unconfirmed_submission_never_records_done(self):
-        _, events, records = self.run_worker(entries=1, submit_failure=True)
-        self.assertEqual(records, [(1, "ERROR")])
+        _, events, records = self.run_worker(entries=2, submit_failure=True)
+        self.assertEqual(records, [(1, "UNKNOWN")])
+        self.assertEqual(events.count(("apply", 1)), 1)
+        self.assertNotIn(("apply", 2), events)
         self.assertNotIn(("continue",), events)
+
+    def test_submit_application_raises_outcome_unknown_after_send(self):
+        from core.errors import StopRequestedError, SubmissionOutcomeUnknownError
+
+        for exc in (TimeoutError("完了確認タイムアウト"), StopRequestedError("停止")):
+            with self.subTest(exc=type(exc).__name__):
+                browser = object.__new__(self.module.LotteryBrowser)
+                hook_calls = []
+                browser.select_by_id = Mock()
+                browser.pause_between_apply_steps = Mock()
+                browser.safe_js = Mock()
+                browser.is_application_complete = Mock(return_value=False)
+                browser.wait_for_application_complete = Mock(side_effect=exc)
+                with self.assertRaises(SubmissionOutcomeUnknownError):
+                    browser.submit_application(1, before_submit=lambda pref: hook_calls.append(pref))
+                self.assertEqual(hook_calls, [1])
+                browser.safe_js.assert_called_once_with("sendLotApply(document.form1, gLotWInstLotApplyAction);")
 
     def test_last_preference_does_not_need_calendar_return(self):
         worker, _, records = self.run_worker(entries=1)
