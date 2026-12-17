@@ -45,6 +45,7 @@ const state = {
   writebackData: null,
   updateInfo: null,
   lastFocusedBeforeModal: null,
+  lastToolLaunch: null,
 };
 
 const qs = (id) => document.getElementById(id);
@@ -203,6 +204,61 @@ const RETURN_TAB_LABELS = {
   results: '結果一覧へ戻る',
 };
 
+const STEP_TITLE_LABELS = {
+  step1: '① 名義確認',
+  plan: '② 計画',
+  alloc: '③ 割り振り',
+  step4: '④ 夕方申込み',
+  step5: '⑤ 申込照合',
+  step6: '⑥ 夜調整',
+  step7: '⑦ 夜反映',
+  step8: '⑧ 当落確認',
+  step9: '⑨ 確保選択',
+  step10: '⑩ 当選確定',
+  step11: '⑪ 予約照合',
+};
+
+const CIRCLED_STEPS = ['', '①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩', '⑪'];
+
+function renderRunReturnBanner() {
+  const banner = qs('run-return-banner');
+  if (!banner) return;
+  const launch = state.lastToolLaunch;
+  if (!launch || !launch.tab) {
+    banner.classList.add('hidden');
+    banner.innerHTML = '';
+    return;
+  }
+  const label = launch.label || STEP_TITLE_LABELS[launch.tab] || '元の工程';
+  let cls = 'ds-callout ds-callout-info';
+  let msg = `「${label}」からツールを実行中です。完了後、右のボタンで元の画面へ戻れます。`;
+  let btnCls = 'btn btn-ghost btn-sm';
+  if (launch.finished) {
+    if (launch.returnCode === 0) {
+      cls = 'ds-callout ds-callout-ok';
+      msg = `完了しました。「${label}」へ戻って次の操作を進めてください。`;
+      btnCls = 'btn btn-primary btn-sm';
+    } else {
+      cls = 'ds-callout ds-callout-warn';
+      msg = `実行が中断または終了しました。ログを確認のうえ「${label}」へ戻ってください。`;
+      btnCls = 'btn btn-ghost btn-sm';
+    }
+  }
+  banner.className = cls;
+  banner.innerHTML = `<span>${escapeHtml(msg)}</span><button id="run-return-step-btn" type="button" class="${btnCls}" style="flex-shrink:0;">← ${escapeHtml(label)}へ戻る</button>`;
+  const rBtn = qs('run-return-step-btn');
+  if (rBtn) {
+    rBtn.addEventListener('click', () => {
+      const targetTab = launch.tab;
+      if (launch.finished) {
+        state.lastToolLaunch = null;
+        renderRunReturnBanner();
+      }
+      switchTab(targetTab);
+    });
+  }
+}
+
 function renderReturnBanner() {
   const banner = qs('acc-return-banner');
   const textEl = qs('acc-return-text');
@@ -295,6 +351,7 @@ function switchTab(tabName) {
     });
     renderReturnBanner();
   }
+  const prevTab = state.activeTab;
   state.activeTab = tabName;
   qsa('#workspace-monthly .subtab-btn').forEach((btn) => {
     const active = btn.dataset.tab === tabName;
@@ -304,6 +361,10 @@ function switchTab(tabName) {
   qsa('#workspace-monthly .tab-panel').forEach((panel) => {
     panel.classList.toggle('active', panel.id === `tab-${tabName}`);
   });
+  if (tabName === 'run') renderRunReturnBanner();
+  if (tabName !== prevTab) {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
   if (tabName === 'step1') loadStep1();
   else if (tabName === 'plan') loadPlanDetail();
   else if (tabName === 'alloc') loadStep3();
@@ -420,7 +481,7 @@ async function onToolFinished(payload) {
   if (filename === 'tools/申込数取得.py') {
     if (isCurrentYm) {
       await loadPlanDetail();
-      if (state.activeTab === 'step6') await loadStep6();
+      await loadStep6();
     }
   } else if (filename === 'tools/アカウント期限確認.py') {
     if (returnCode === 0) {
@@ -438,13 +499,15 @@ async function onToolFinished(payload) {
     if (isCurrentYm) await loadPlanDetail();
   } else if (filename === 'tools/抽選申し込み.py') {
     if (isCurrentYm) {
-      if (state.activeTab === 'step4') await loadStep4();
-      if (state.activeTab === 'step7') await loadStep7();
+      await loadStep4();
+      await loadStep7();
     }
   } else if (filename === 'tools/申し込み内容確認.py') {
+    const launchedFromStep7 = Boolean(state.lastToolLaunch && state.lastToolLaunch.tab === 'step7');
     const isNightReconcile =
       allocPhase === 'night' ||
       state.activeTab === 'step7' ||
+      launchedFromStep7 ||
       Boolean(state.step6Data && state.step6Data.step6_mode === 'night_changes');
     if (returnCode === 0) {
       try {
@@ -456,8 +519,8 @@ async function onToolFinished(payload) {
       } catch (_) {}
     }
     if (isCurrentYm) {
-      if (state.activeTab === 'step5') await loadStep5();
-      if (state.activeTab === 'step7') await loadStep7();
+      await loadStep5();
+      await loadStep7();
     }
   } else if (filename === 'tools/抽選当落.py') {
     if (returnCode === 0) {
@@ -465,18 +528,25 @@ async function onToolFinished(payload) {
         await window.pywebview.api.reconcile_lottery_outcomes(runYm);
       } catch (_) {}
     }
-    if (isCurrentYm && state.activeTab === 'step8') await loadStep8();
+    if (isCurrentYm) await loadStep8();
+  } else if (filename === 'tools/当選確定.py') {
+    if (isCurrentYm) await loadStep10();
   } else if (filename === 'tools/予約確認.py') {
     if (returnCode === 0) {
       try {
         await window.pywebview.api.reconcile_reservations(runYm);
       } catch (_) {}
     }
-    if (isCurrentYm && state.activeTab === 'step11') await loadStep11();
+    if (isCurrentYm) await loadStep11();
   } else if (filename) {
     if (isCurrentYm) await loadResults();
   }
   await loadMonthlyResumeSummary();
+  if (state.lastToolLaunch && (!filename || state.lastToolLaunch.filename === filename)) {
+    state.lastToolLaunch.finished = true;
+    state.lastToolLaunch.returnCode = returnCode;
+    renderRunReturnBanner();
+  }
 }
 
 window.launcher = {
@@ -575,9 +645,12 @@ function showDetailModal(title, rows, actions = []) {
   showModal('detail-modal');
 }
 
-async function showCounts() {
+async function showCounts(preferredMode = 'evening') {
   return new Promise((resolve) => {
     const buttons = qsa('#counts-modal [data-counts]');
+    qsa('#counts-modal .choice-btn[data-counts]').forEach((btn) => {
+      setButtonPrimary(btn, btn.dataset.counts === preferredMode);
+    });
     const cleanup = () => {
       buttons.forEach((btn) => btn.removeEventListener('click', handler));
     };
@@ -609,12 +682,19 @@ async function handleToolClick(tool, switchToRunTab = false, extraOptions = {}) 
     await showAlert('実行中', '既に実行中です。完了までお待ちください。');
     return;
   }
-  let countsMode = null;
-  if (tool.requiresCountsMode) {
-    countsMode = await showCounts();
+  const { presetCountsMode, preferredCountsMode, ...runExtra } = extraOptions || {};
+  let countsMode = presetCountsMode || null;
+  if (tool.requiresCountsMode && !countsMode) {
+    countsMode = await showCounts(preferredCountsMode || 'evening');
     if (!countsMode) return;
   }
-  const options = currentRunOptions(extraOptions);
+  const options = currentRunOptions(runExtra);
+  if (runExtra.alloc_phase && qs('alloc-phase-select')) {
+    qs('alloc-phase-select').value = runExtra.alloc_phase;
+  }
+  if (runExtra.confirm_win_mode && qs('confirm-win-mode-select')) {
+    qs('confirm-win-mode-select').value = runExtra.confirm_win_mode;
+  }
   const prep = await window.pywebview.api.prepare_run(tool.filename, countsMode, options);
   if (!prep.ok) {
     await showAlert(prep.title || 'エラー', prep.message || '実行できませんでした。');
@@ -622,13 +702,25 @@ async function handleToolClick(tool, switchToRunTab = false, extraOptions = {}) 
   }
   const confirmed = await showConfirm('実行確認', prep.summary, '以下の内容で実行しますか？');
   if (!confirmed) return;
+  if (switchToRunTab && state.activeWorkspace === 'monthly' && state.activeTab && state.activeTab !== 'run') {
+    state.lastToolLaunch = {
+      tab: state.activeTab,
+      label: STEP_TITLE_LABELS[state.activeTab] || state.activeTab,
+      filename: tool.filename,
+      finished: false,
+      returnCode: 0,
+    };
+  }
   const result = await window.pywebview.api.run_tool(tool.filename, countsMode, options);
   if (!result.ok) {
+    state.lastToolLaunch = null;
+    renderRunReturnBanner();
     await showAlert(result.title || 'エラー', result.message || '実行できませんでした。');
     return;
   }
   if (switchToRunTab) {
     switchTab('run');
+    renderRunReturnBanner();
   }
 }
 
@@ -790,9 +882,9 @@ function renderStep1(data) {
     if (data.stage === 'partial') {
       nextHint.textContent = `残り ${c.pending_recheck || 0}人を確認すると②の本数が確定します。`;
     } else if (data.stage === 'zero_available') {
-      nextHint.textContent = '利用できる名義がありません。「名簿一覧へ」から期限や停止状況を確認してください。';
+      nextHint.textContent = '利用できる名義がありません。「名簿・更新依頼を確認」または右上の「名簿一覧へ」から確認してください。';
     } else if (data.stage === 'no_roster') {
-      nextHint.textContent = 'まず「名簿一覧へ」から固定名簿を読み込んでください。';
+      nextHint.textContent = 'まず「アカウント管理で名簿を読み込む」から固定名簿を取り込んでください。';
     } else {
       nextHint.textContent = '';
     }
@@ -850,7 +942,7 @@ function renderStep1Rows() {
   if (!rows.length) {
     const emptyMsg =
       (data.rows || []).length === 0
-        ? '名簿がありません。「名簿一覧へ」から固定名簿を読み込んでください。'
+        ? '名簿がありません。「アカウント管理で名簿を読み込む」から固定名簿を取り込んでください。'
         : '条件に一致するアカウントがありません。';
     tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--text-secondary);padding:24px;">${emptyMsg}</td></tr>`;
     updateStep1SelectedUi();
@@ -926,10 +1018,12 @@ function renderStep1Rows() {
       updateStep1SelectedUi();
     });
     tr.querySelector('.step1-reserve-check').addEventListener('change', async (e) => {
+      const savedScrollY = window.scrollY;
       await window.pywebview.api.update_monthly_step1_account(state.targetYm, uid, {
         reserve_for_night: e.target.checked,
       });
       await loadStep1();
+      window.scrollTo({ top: savedScrollY, behavior: 'auto' });
     });
     tr.querySelector('.step1-recheck-btn').addEventListener('click', () => {
       startLimitVerification([uid], '');
@@ -1066,7 +1160,7 @@ function renderRosterAccounts() {
       let penHtml = 'なし';
       if (a.penalty_status) {
         if (a.is_suspended) {
-          const period = a.penalty_status.replace(/^一時停止期間中[：:]?\s*/, '').replace(/～/g, '〜');
+          const period = a.penalty_status.replace(/^一時停止(?:期間)?中[：:]?\s*/, '').replace(/～/g, '〜').trim();
           penHtml = `<span class="ds-badge ds-badge-warn">一時停止中</span>${period ? `<div class="cell-subline cell-num">${escapeHtml(period)}</div>` : ''}`;
         } else {
           penHtml = escapeHtml(a.penalty_status);
@@ -2563,8 +2657,13 @@ function renderStep5(data) {
   state.step5Data = data;
   const s = data.summary || {};
   const canStep6 = Boolean(data.can_proceed_to_step6);
-  setButtonPrimary(qs('step5-reconcile-btn'), !canStep6);
+  const needsFetch = (s.total_planned || 0) > 0 && (s.matched_count || 0) === 0 && (s.missing_count || 0) === 0;
+  setButtonPrimary(qs('step5-run-tool-btn'), !canStep6 && needsFetch);
+  setButtonPrimary(qs('step5-reconcile-btn'), !canStep6 && !needsFetch);
   setButtonPrimary(qs('step5-goto-step6-btn'), canStep6);
+  if (qs('step5-goto-step6-btn')) {
+    qs('step5-goto-step6-btn').disabled = !canStep6 && (s.total_planned || 0) > 0;
+  }
   renderKpiStrip('step5-summary-strip', [
     { label: '計画数', value: `${s.total_planned || 0} 票` },
     { label: 'サイト一致', value: `${s.matched_count || 0} 票` },
@@ -2593,6 +2692,14 @@ function renderStep5(data) {
       : '<tr><td colspan="7" class="muted-text" style="text-align:center;padding:18px;">照合対象枠がありません。</td></tr>';
   }
 
+  const step5IssueLabels = {
+    completed_screen: '送信済み（未照合）',
+    not_applied: '未反映',
+    unknown: '結果不明',
+    retryable: '要再送',
+    pending: '未送信',
+    applied: '送信済み',
+  };
   const issues = [...(data.missing_ops || []), ...(data.unverified_ops || []), ...(data.fetch_failed_ops || [])];
   const issuesCard = qs('step5-issues-card');
   const issuesBody = qs('step5-issues-tbody');
@@ -2603,7 +2710,7 @@ function renderStep5(data) {
         (op) => `<tr data-op-uid="${escapeHtml(op.op_uid)}">
           <td>${escapeHtml(op.owner_name || op.user_id)} <span class="cell-subline cell-mono">${escapeHtml(op.user_id)}</span></td>
           <td class="nowrap">${escapeHtml(formatShortDate(op.play_date))} ${escapeHtml(op.slot_label)} ${escapeHtml(formatParkName(op.park_name))}</td>
-          <td><span class="ds-badge ds-badge-warn">${escapeHtml(op.status)}</span> <span class="cell-subline">${escapeHtml(op.fetch_error || op.last_error || '')}</span></td>
+          <td><span class="ds-badge ds-badge-warn">${escapeHtml(step5IssueLabels[op.status] || op.status)}</span> <span class="cell-subline">${escapeHtml(op.fetch_error || op.last_error || '')}</span></td>
           <td><button type="button" class="btn btn-ghost btn-sm s5-skip-btn">今回は見送る</button></td>
         </tr>`
       )
@@ -2676,6 +2783,15 @@ async function loadStep5() {
 // === STEP 6: NIGHT ADJUSTMENT ===
 function renderStep6(data) {
   state.step6Data = data;
+  const needsNightCounts = (data.slot_matrix || []).some(
+    (r) => r.site_night_count === null || r.site_night_count === undefined || r.needs_refetch
+  );
+  const hasProposals = (data.proposals || []).length > 0;
+  if (qs('step6-approve-btn')) qs('step6-approve-btn').disabled = !hasProposals;
+  setButtonPrimary(qs('step6-fetch-counts-btn'), needsNightCounts);
+  setButtonPrimary(qs('step6-approve-btn'), !needsNightCounts && hasProposals);
+  setButtonPrimary(qs('step6-keep-btn'), !needsNightCounts && !hasProposals);
+
   const warnEl = qs('step6-warnings');
   if (warnEl) {
     const itemsHtml = [];
@@ -2855,10 +2971,14 @@ function renderStep7(data) {
   const hasUnsent = (b.unsent || 0) > 0;
   const hasSending = ops.some((o) => o.status === 'sending');
   const canStep8 = Boolean(data.can_proceed_to_step8);
+  const needsVerify = !canStep8 && !hasUnsent && !hasSending && ops.length > 0;
   if (qs('step7-start-btn')) qs('step7-start-btn').disabled = !hasUnsent;
   if (qs('step7-run-apply-btn')) {
     qs('step7-run-apply-btn').disabled = !hasUnsent && !hasSending;
     setButtonPrimary(qs('step7-run-apply-btn'), hasUnsent || hasSending);
+  }
+  if (qs('step7-run-applied-list-btn')) {
+    setButtonPrimary(qs('step7-run-applied-list-btn'), needsVerify);
   }
   if (qs('step7-stop-btn')) qs('step7-stop-btn').disabled = !hasSending;
   if (qs('step7-goto-step8-btn')) {
@@ -2897,25 +3017,34 @@ function renderStep7(data) {
     tbody.innerHTML = '<tr><td colspan="5" class="muted-text" style="text-align:center;padding:18px;">夜変更の操作はありません。</td></tr>';
     return;
   }
+  const step7StatusCls = (st) => {
+    if (st === 'matched' || st === 'manual_done') return 'ds-badge-ok';
+    if (st === 'skipped') return 'ds-badge-neutral';
+    if (st === 'not_applied' || st === 'manual_required') return 'ds-badge-warn';
+    if (st === 'retryable' || st === 'unknown') return 'ds-badge-danger';
+    return 'ds-badge-info';
+  };
   tbody.innerHTML = ops
-    .map(
-      (op) => `<tr data-op-uid="${escapeHtml(op.op_uid)}">
-        <td>${op.op_type === 'manual_cancel' ? '<span class="ds-badge ds-badge-warn">手動取消</span>' : '<span class="ds-badge ds-badge-info">夜追加</span>'}</td>
-        <td>${escapeHtml(op.owner_name || op.user_id)}</td>
-        <td class="nowrap">${escapeHtml(formatShortDate(op.play_date))} ${escapeHtml(op.slot_label)} ${escapeHtml(formatParkName(op.park_name))}</td>
-        <td><span class="ds-badge ds-badge-neutral">${escapeHtml(op.display_status || op.status)}</span></td>
-        <td>
-          <div class="toolbar-actions">
+    .map((op) => {
+      const done = ['matched', 'manual_done', 'skipped'].includes(op.status);
+      const actionsHtml = done
+        ? `<span class="muted-text">${op.status === 'skipped' ? '見送り済み' : '対応完了'}</span>`
+        : `<div class="toolbar-actions">
             ${
               op.op_type === 'manual_cancel'
                 ? '<button type="button" class="btn btn-primary btn-sm s7-manual-done-btn">手動取消完了</button>'
                 : '<button type="button" class="btn btn-ghost btn-sm s7-mark-btn" data-outcome="applied">手動送信済みを記録</button>'
             }
             <button type="button" class="btn btn-ghost btn-sm s7-mark-btn" data-outcome="skipped">見送る</button>
-          </div>
-        </td>
-      </tr>`
-    )
+          </div>`;
+      return `<tr data-op-uid="${escapeHtml(op.op_uid)}">
+        <td>${op.op_type === 'manual_cancel' ? '<span class="ds-badge ds-badge-warn">手動取消</span>' : '<span class="ds-badge ds-badge-info">夜追加</span>'}</td>
+        <td>${escapeHtml(op.owner_name || op.user_id)}</td>
+        <td class="nowrap">${escapeHtml(formatShortDate(op.play_date))} ${escapeHtml(op.slot_label)} ${escapeHtml(formatParkName(op.park_name))}</td>
+        <td><span class="ds-badge ${step7StatusCls(op.status)}">${escapeHtml(op.display_status || op.status)}</span></td>
+        <td>${actionsHtml}</td>
+      </tr>`;
+    })
     .join('');
 
   tbody.querySelectorAll('.s7-manual-done-btn').forEach((btn) => {
@@ -2947,8 +3076,13 @@ function renderStep8(data) {
   state.step8Data = data;
   const s = data.summary || {};
   const canStep9 = Boolean(data.can_proceed_to_step9) && (s.unconfirmed_count || 0) === 0;
-  setButtonPrimary(qs('step8-reconcile-btn'), !canStep9);
+  const needsFetch = (s.total_checked || 0) === 0 || (s.unconfirmed_count || 0) > 0;
+  setButtonPrimary(qs('step8-run-elect-btn'), !canStep9 && needsFetch);
+  setButtonPrimary(qs('step8-reconcile-btn'), !canStep9 && !needsFetch);
   setButtonPrimary(qs('step8-next-btn'), canStep9);
+  if (qs('step8-next-btn')) {
+    qs('step8-next-btn').disabled = !canStep9 && (s.won_count || 0) === 0;
+  }
   renderKpiStrip('step8-summary-strip', [
     { label: '確認対象', value: `${s.total_checked || 0} 件` },
     { label: '当選', value: `${s.won_count || 0} 件` },
@@ -3100,6 +3234,9 @@ function renderStep10(data) {
   const s = data.summary || {};
   const canStep11 = Boolean(data.can_proceed_to_step11);
   setButtonPrimary(qs('step10-goto-step11-btn'), canStep11);
+  if (qs('step10-goto-step11-btn')) {
+    qs('step10-goto-step11-btn').disabled = (s.total_selected || 0) > 0 && (s.confirmed_count || 0) === 0;
+  }
   renderKpiStrip('step10-summary-strip', [
     { label: '確保選択枠', value: `${s.total_selected || 0} 件` },
     { label: '確定記録済み', value: `${s.confirmed_count || 0} 件` },
@@ -3134,7 +3271,9 @@ function renderStep10(data) {
       const valPeople = draft ? draft.people_count : (f.people_count || '');
       const valResNo = draft ? draft.reservation_no : (it.reservation_no || f.reservation_no || '');
       const badgeCls = it.confirm_status === 'confirmed' ? 'ds-badge-ok' : it.confirm_status === 'captured' ? 'ds-badge-info' : 'ds-badge-neutral';
-      const badgeTxt = it.confirm_status === 'confirmed' ? '確定記録済' : it.confirm_status === 'captured' ? '採取済' : '未記録';
+      const badgeTxt = it.confirm_status === 'confirmed' ? '確定記録済' : it.confirm_status === 'captured' ? '画面確認済' : '未記録';
+      const confirmBtnCls = it.confirm_status === 'confirmed' ? 'btn-ghost' : 'btn-primary';
+      const confirmBtnTxt = it.confirm_status === 'confirmed' ? '更新' : '確定記録';
       return `<tr data-outcome-uid="${escapeHtml(it.outcome_uid)}">
         <td>${escapeHtml(it.owner_name || it.user_id)}${it.multi_win_same_user ? '<span class="multi-win-note">同人複数当選</span>' : ''}<div class="cell-subline cell-mono">${escapeHtml(it.user_id)}</div></td>
         <td><span class="nowrap">${escapeHtml(formatShortDate(it.play_date))} ${escapeHtml(it.slot_label)}</span><div class="cell-subline">${escapeHtml(formatParkName(it.park_name))}</div></td>
@@ -3144,7 +3283,7 @@ function renderStep10(data) {
         <td>
           <div class="toolbar-actions">
             <span class="ds-badge ${badgeCls}">${escapeHtml(badgeTxt)}</span>
-            <button type="button" class="btn btn-primary btn-sm s10-confirm-btn">確定記録</button>
+            <button type="button" class="btn ${confirmBtnCls} btn-sm s10-confirm-btn">${confirmBtnTxt}</button>
           </div>
         </td>
       </tr>`;
@@ -3196,6 +3335,12 @@ async function loadStep10() {
 function renderStep11(data) {
   state.step11Data = data;
   const s = data.summary || {};
+  const needsReserveFetch =
+    !data.month_closed &&
+    (s.total_verified_courts || 0) === 0 &&
+    (s.pending_reflection_count || 0) > 0;
+  setButtonPrimary(qs('step11-run-reserve-btn'), needsReserveFetch);
+  setButtonPrimary(qs('step11-reconcile-btn'), false);
   renderKpiStrip('step11-summary-strip', [
     { label: '希望計', value: `${s.total_desired_courts || 0} 面` },
     { label: '予約確認済', value: `${s.total_verified_courts || 0} 面` },
@@ -3226,7 +3371,7 @@ function renderStep11(data) {
       const resumeStep = data.resume_step && STEP_NUM_TO_TAB[data.resume_step] ? Number(data.resume_step) : null;
       const resumeBtnHtml =
         !data.month_closed && resumeStep && resumeStep !== 11
-          ? `<button id="step11-resume-step-btn" type="button" class="btn btn-primary btn-sm" style="flex-shrink:0;">Step ${resumeStep} へ戻る</button>`
+          ? `<button id="step11-resume-step-btn" type="button" class="btn btn-primary btn-sm" style="flex-shrink:0;">${CIRCLED_STEPS[resumeStep] || resumeStep} へ戻る</button>`
           : '';
       alertsEl.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;flex-wrap:wrap;"><span>${msgs.map((m) => escapeHtml(m)).join(' ／ ')}</span>${resumeBtnHtml}</div>`;
       alertsEl.classList.remove('hidden');
@@ -3642,6 +3787,14 @@ async function init() {
   setProgress({ countsText: initial.progressText || '完了件数: 0 / 0', percent: initial.progressPercent || 0 });
   setRunning({ running: initial.running, activeTool: initial.activeTool });
 
+  if (initial.demoMode) {
+    const demoBar = qs('demo-mode-banner');
+    if (demoBar) demoBar.classList.remove('hidden');
+    const demoDateEl = qs('demo-mode-date');
+    if (demoDateEl && initial.demoToday) {
+      demoDateEl.textContent = `想定日: ${formatDateSlash(initial.demoToday)}`;
+    }
+  }
   if (initial.recoveryNotice) await showAlert('設定の復旧', initial.recoveryNotice);
   await loadAccountWorkspaceSummary();
   await loadStep1();
@@ -3860,6 +4013,10 @@ qs('roster-sync-btn').addEventListener('click', async () => {
     await showAlert('名簿読込エラー', (res && res.message) || '読み込めませんでした。');
     return;
   }
+  await loadAccountWorkspaceSummary();
+  await loadRosterAccounts();
+  await loadRenewals();
+  await loadStep1();
   const d = res.diff || {};
   const lines = [
     `タブ「${res.tab_name}」: 計 ${d.total_loaded || 0}名`,
@@ -3867,10 +4024,6 @@ qs('roster-sync-btn').addEventListener('click', async () => {
     `名簿から外れた人: ${d.removed || 0}名 / 重複・空欄: ${(d.duplicates || 0) + (d.blank_ids || 0)}件`,
   ];
   await showAlert('名簿読み込み完了', lines.join('\n'));
-  await loadAccountWorkspaceSummary();
-  await loadRosterAccounts();
-  await loadRenewals();
-  await loadStep1();
 });
 
 qs('roster-search-input').addEventListener('input', () => renderRosterAccounts());
@@ -4020,7 +4173,7 @@ qs('plan-fetch-counts-btn').addEventListener('click', async () => {
   const saved = await savePlanSettings(false);
   if (!saved) return;
   const countsTool = state.tools.find((t) => t.requiresCountsMode);
-  if (countsTool) await handleToolClick(countsTool, true);
+  if (countsTool) await handleToolClick(countsTool, true, { preferredCountsMode: 'evening' });
 });
 
 qs('plan-apply-rec-btn').addEventListener('click', async () => {
@@ -4234,6 +4387,7 @@ function syncStep6ProposalFormState() {
     if (slotEl) slotEl.disabled = false;
     if (parkEl) parkEl.disabled = false;
     if (userEl) {
+      userEl.disabled = false;
       const selOpt = userEl.options[userEl.selectedIndex];
       const rem = selOpt && selOpt.dataset ? Number(selOpt.dataset.remaining || 0) : 0;
       if (rem <= 0) {
@@ -4246,19 +4400,24 @@ function syncStep6ProposalFormState() {
     }
   } else if (kind === 'cancel') {
     srcEl.disabled = false;
+    if (!srcEl.value && srcEl.options.length > 1) srcEl.value = srcEl.options[1].value;
     if (dateEl) dateEl.disabled = true;
     if (slotEl) slotEl.disabled = true;
     if (parkEl) parkEl.disabled = true;
   } else {
     srcEl.disabled = false;
+    if (!srcEl.value && srcEl.options.length > 1) srcEl.value = srcEl.options[1].value;
     if (dateEl) dateEl.disabled = false;
     if (slotEl) slotEl.disabled = false;
     if (parkEl) parkEl.disabled = false;
   }
-  if (kind !== 'add' && srcEl.value && userEl) {
-    const selOpt = srcEl.options[srcEl.selectedIndex];
-    const srcUid = selOpt && selOpt.dataset ? selOpt.dataset.userId : '';
-    if (srcUid) userEl.value = srcUid;
+  if (kind !== 'add' && userEl) {
+    userEl.disabled = true;
+    if (srcEl.value) {
+      const selOpt = srcEl.options[srcEl.selectedIndex];
+      const srcUid = selOpt && selOpt.dataset ? selOpt.dataset.userId : '';
+      if (srcUid) userEl.value = srcUid;
+    }
   }
 }
 
@@ -4272,7 +4431,7 @@ if (qs('step6-prop-source')) {
 // Step 6 events
 bindClick('step6-fetch-counts-btn', async () => {
   const tool = state.tools.find((t) => t.requiresCountsMode);
-  if (tool) await handleToolClick(tool, true);
+  if (tool) await handleToolClick(tool, true, { presetCountsMode: 'night' });
 });
 bindClick('step6-prop-add-btn', async () => {
   const kind = qs('step6-prop-kind').value;
@@ -4336,6 +4495,10 @@ bindClick('step7-run-apply-btn', async () => {
   const tool = state.tools.find((t) => t.filename === 'tools/抽選申し込み.py');
   if (tool) await handleToolClick(tool, true, { alloc_phase: 'night', workflow_strict: true });
 });
+bindClick('step7-run-applied-list-btn', async () => {
+  const tool = state.tools.find((t) => t.filename === 'tools/申し込み内容確認.py');
+  if (tool) await handleToolClick(tool, true, { alloc_phase: 'night', fresh_fetch: true, workflow_strict: true });
+});
 bindClick('step7-reconcile-btn', async () => {
   const res = await window.pywebview.api.reconcile_night_changes(state.targetYm);
   if (res && res.state) renderStep7(res.state);
@@ -4372,6 +4535,81 @@ bindClick('step9-goto-step10-btn', () => switchTab('step10'));
 bindClick('step10-run-capture-btn', async () => {
   const tool = state.tools.find((t) => t.filename === 'tools/当選確定.py');
   if (tool) await handleToolClick(tool, true, { confirm_win_mode: 'capture', workflow_strict: true, fresh_fetch: true });
+});
+bindClick('step10-bulk-fill-btn', async () => {
+  const bulkPurpose = (qs('step10-bulk-purpose')?.value || '').trim();
+  const bulkPeopleRaw = (qs('step10-bulk-people')?.value || '').trim();
+  if (!bulkPurpose && !bulkPeopleRaw) {
+    await showAlert('一括入力', '利用目的または予定人数を入力してください。');
+    return;
+  }
+  const confirmedUids = new Set(
+    ((state.step10Data && state.step10Data.items) || [])
+      .filter((it) => it.confirm_status === 'confirmed')
+      .map((it) => it.outcome_uid)
+  );
+  let updated = 0;
+  qsa('#step10-items-tbody tr[data-outcome-uid]').forEach((tr) => {
+    const uid = tr.dataset.outcomeUid;
+    if (!uid || confirmedUids.has(uid)) return;
+    const pEl = tr.querySelector('.s10-purpose');
+    const cEl = tr.querySelector('.s10-people');
+    const rEl = tr.querySelector('.s10-resno');
+    if (bulkPurpose && pEl) pEl.value = bulkPurpose;
+    if (bulkPeopleRaw && cEl) cEl.value = bulkPeopleRaw;
+    state.step10Drafts[uid] = {
+      purpose: pEl ? pEl.value : '',
+      people_count: cEl ? cEl.value : '',
+      reservation_no: rEl ? rEl.value : '',
+    };
+    updated += 1;
+  });
+  if (updated === 0) {
+    await showAlert('一括入力', '未確定の行がありません。');
+  }
+});
+bindClick('step10-bulk-confirm-btn', async () => {
+  const confirmedUids = new Set(
+    ((state.step10Data && state.step10Data.items) || [])
+      .filter((it) => it.confirm_status === 'confirmed')
+      .map((it) => it.outcome_uid)
+  );
+  const targets = [];
+  qsa('#step10-items-tbody tr[data-outcome-uid]').forEach((tr) => {
+    const uid = tr.dataset.outcomeUid;
+    if (!uid || confirmedUids.has(uid)) return;
+    const purpose = (tr.querySelector('.s10-purpose')?.value || '').trim();
+    const peopleRaw = (tr.querySelector('.s10-people')?.value || '').trim();
+    const peopleCount = peopleRaw ? Number(peopleRaw) : 0;
+    const resNo = (tr.querySelector('.s10-resno')?.value || '').trim();
+    if (purpose && Number.isFinite(peopleCount) && peopleCount >= 1) {
+      targets.push({ uid, purpose, peopleCount, resNo });
+    }
+  });
+  if (!targets.length) {
+    await showAlert('入力確認', '利用目的と予定人数が入力済みの未確定行がありません（先に「未確定行へ一括入力」をご利用ください）。');
+    return;
+  }
+  let latestState = null;
+  let savedCount = 0;
+  for (const t of targets) {
+    const res = await window.pywebview.api.record_win_confirmation(state.targetYm, t.uid, {
+      status: 'confirmed',
+      purpose: t.purpose,
+      people_count: t.peopleCount,
+      reservation_no: t.resNo,
+    });
+    if (!res || !res.ok) {
+      await showAlert('入力確認', (res && res.message) || '一括確定中にエラーが発生しました。');
+      break;
+    }
+    delete state.step10Drafts[t.uid];
+    if (res.state) latestState = res.state;
+    savedCount += 1;
+  }
+  if (latestState) renderStep10(latestState);
+  else if (savedCount > 0) await loadStep10();
+  await loadMonthlyResumeSummary();
 });
 bindClick('step10-goto-step11-btn', () => switchTab('step11'));
 
@@ -4415,6 +4653,36 @@ if (workersInput) {
 }
 qs('help-btn').addEventListener('click', () => openHelp());
 qs('help-close').addEventListener('click', () => hideModal('help-modal'));
+bindClick('demo-reset-btn', async () => {
+  const ok = await showConfirm(
+    '仮データのリセット',
+    ['仮の名簿同期前・未着手の初期状態（2027年1月・想定日 2026/12/05）に戻しますか？']
+  );
+  if (!ok) return;
+  const res = await window.pywebview.api.reset_demo_data();
+  if (!res || !res.ok) {
+    await showAlert('エラー', (res && res.message) || '仮データのリセットに失敗しました。');
+    return;
+  }
+  state.targetYm = res.targetYm || state.targetYm;
+  populateYearMonthControls(state.targetYm);
+  if (qs('demo-mode-date') && res.demoToday) {
+    qs('demo-mode-date').textContent = `想定日: ${formatDateSlash(res.demoToday)}`;
+  }
+  state.step1ListOpen = null;
+  state.step2FormMode = null;
+  state.step3EditingTicket = null;
+  state.step3Preview = null;
+  state.step10Drafts = {};
+  state.lastToolLaunch = null;
+  renderRunReturnBanner();
+  await loadAccountWorkspaceSummary();
+  await loadRosterAccounts();
+  await loadStep1();
+  await loadMonthlyResumeSummary();
+  switchWorkspace('monthly');
+  switchTab('step1');
+});
 if (diagBtn) {
   diagBtn.addEventListener('click', async () => {
     const result = await window.pywebview.api.create_diagnostic_report();

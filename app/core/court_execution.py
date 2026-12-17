@@ -705,7 +705,7 @@ def sync_tool_results_to_observations(db, target_ym, obs_type, *, force=False):
     for uid, urows in rows_by_user.items():
         existing = existing_obs.get(uid)
         latest_row_ts = max(
-            (_ts_comparable(r.get("updated_at") or r.get("created_at") or "") for r in urows),
+            (_ts_comparable(r.get("updated_at") or r.get("created_at") or r.get("recorded_at") or "") for r in urows),
             default="",
         )
         obs_ts = _ts_comparable((existing or {}).get("observed_at") or "")

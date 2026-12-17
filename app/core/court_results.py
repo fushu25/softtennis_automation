@@ -2,6 +2,7 @@
 
 import json
 
+import core.account_management as account_management
 from core.account_management import get_monthly_step1_state
 from core.court_allocation import get_step3_state
 from core.court_execution import (
@@ -1131,10 +1132,15 @@ def get_monthly_resume_summary(db, target_ym=None, *, today=None):
     s10 = get_step10_state(db, ym)
     s11 = get_step11_state(db, ym)
 
-    step1_done = bool(s1.get("can_proceed_to_step2"))
+    step1_done = bool(s1.get("stage") == "ready_for_step2")
     step2_done = bool(
-        len(s2.get("events") or []) > 0
+        step1_done
+        and len(s2.get("events") or []) > 0
         and not (s2.get("summary") or {}).get("time_slot_conflicts")
+        and (
+            bool((s2.get("handoff_validation") or {}).get("can_handoff"))
+            or bool(str((s2.get("plan") or {}).get("step2_handoff_json") or "").strip())
+        )
     )
     step3_committed = bool((s3.get("handoff_validation") or {}).get("committed_version", 0) > 0)
     step3_done = bool(step3_committed and not s4.get("needs_recalc"))
@@ -1251,7 +1257,7 @@ def get_monthly_resume_summary(db, target_ym=None, *, today=None):
 
     return {
         "target_ym": ym,
-        "today_jst": now_jst_tz_iso()[:10],
+        "today_jst": (today or account_management.today_jst()).isoformat(),
         "current_step": current_step,
         "status_badge": badge,
         "headline": headline,

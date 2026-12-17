@@ -31,9 +31,54 @@ if False:  # pragma: no cover
     from selenium.common.exceptions import NoAlertPresentException  # noqa: F401
 
 
+def _parse_demo_port(argv, default=8765):
+    for idx, arg in enumerate(argv):
+        if arg == "--port" and idx + 1 < len(argv):
+            try:
+                return int(argv[idx + 1])
+            except ValueError:
+                return default
+        if arg.startswith("--port="):
+            try:
+                return int(arg.split("=", 1)[1])
+            except ValueError:
+                return default
+    return default
+
+
 def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "--run-tool":
         raise SystemExit(run_tool_cli(sys.argv[2]))
+
+    demo_web_flag = "--demo-web" in sys.argv
+    demo_flag = "--demo" in sys.argv
+    demo_reset_flag = "--demo-reset" in sys.argv
+    if demo_web_flag or (demo_flag and webview is None):
+        from launcher_core.demo_mode import DemoWebLauncherAPI, run_demo_web_server
+
+        port = _parse_demo_port(sys.argv, default=8765)
+        open_browser = "--no-open" not in sys.argv
+        api = DemoWebLauncherAPI(reset=demo_reset_flag, web_event_mode=True)
+        run_demo_web_server(api, port=port, open_browser=open_browser)
+        return
+
+    if demo_flag:
+        from launcher_core.demo_mode import DemoWebLauncherAPI
+
+        html = read_launcher_html()
+        api = DemoWebLauncherAPI(reset=demo_reset_flag, web_event_mode=False)
+        window = webview.create_window(
+            "【仮データ検証】抽選ツール ランチャー",
+            html=html,
+            js_api=api,
+            width=1200,
+            height=900,
+            min_size=(960, 720),
+            background_color="#1C1C1E",
+        )
+        api.set_window(window)
+        webview.start()
+        return
 
     if webview is None:
         root = tk.Tk()

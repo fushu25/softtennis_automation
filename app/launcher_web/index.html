@@ -43,6 +43,17 @@
     </div>
   </header>
 
+  <div id="demo-mode-banner" class="demo-mode-bar hidden" role="status" aria-live="polite">
+    <div class="demo-mode-bar-inner">
+      <div class="demo-mode-bar-left">
+        <span class="ds-badge ds-badge-warn">仮データ検証モード</span>
+        <span>本番データ・予約サイト・スプレッドシートには接続しません</span>
+        <span id="demo-mode-date" class="cell-subline"></span>
+      </div>
+      <button id="demo-reset-btn" type="button" class="btn btn-ghost btn-sm">仮データを最初からリセット</button>
+    </div>
+  </div>
+
   <main class="page">
     <!-- WORKSPACE 1: MONTHLY -->
     <div id="workspace-monthly" class="workspace-view active">
@@ -507,7 +518,7 @@
             <p class="canvas-sub" id="step4-subtitle">③で確定した版に沿って、対象枠の送信状態と途中停止後の再開を管理します。</p>
           </div>
           <div class="toolbar-actions">
-            <button id="step4-start-btn" type="button" class="btn btn-ghost">開始記録のみ作成</button>
+            <button id="step4-start-btn" type="button" class="btn btn-ghost" title="自動送信を使わず手動で申し込む場合のみ使用します">開始記録のみ作成</button>
             <button id="step4-stop-btn" type="button" class="btn btn-danger">途中停止を記録</button>
             <button id="step4-run-tool-btn" type="button" class="btn btn-primary">夕方申込みを実行（自動送信）</button>
           </div>
@@ -727,6 +738,7 @@
           </div>
           <div class="toolbar-actions">
             <button id="step7-run-apply-btn" type="button" class="btn btn-primary">夜追加を実行（自動送信）</button>
+            <button id="step7-run-applied-list-btn" type="button" class="btn btn-ghost">申込状況を再取得</button>
             <button id="step7-reconcile-btn" type="button" class="btn btn-ghost">サイトと再照合</button>
             <button id="step7-goto-step8-btn" type="button" class="btn btn-ghost">⑧ 当落確認へ →</button>
           </div>
@@ -799,6 +811,11 @@
           </div>
           <div class="table-wrap-clean">
             <table class="ledger-table">
+              <thead>
+                <tr>
+                  <th>名義（会員番号）</th>
+                  <th>日時・公園</th>
+                  <th>当落結果</th>
                   <th>予約状況</th>
                   <th>備考</th>
                 </tr>
@@ -842,6 +859,12 @@
         <div class="ledger-card">
           <div class="ledger-card-header">
             <div class="ledger-card-title">確保枠の確定手続き</div>
+          </div>
+          <div class="step10-bulk-bar">
+            <input id="step10-bulk-purpose" type="text" class="input input-md" placeholder="一括入力: 利用目的（例: 軟式テニス練習）" aria-label="利用目的の一括入力" />
+            <input id="step10-bulk-people" type="number" min="1" class="input input-sm" placeholder="人数" aria-label="予定人数の一括入力" />
+            <button id="step10-bulk-fill-btn" type="button" class="btn btn-ghost btn-sm">未確定行へ一括入力</button>
+            <button id="step10-bulk-confirm-btn" type="button" class="btn btn-primary btn-sm">入力済みをまとめて確定記録</button>
           </div>
           <div class="table-wrap-clean">
             <table class="ledger-table">
@@ -917,6 +940,7 @@
 
       <!-- TAB 4 (RUN CENTER) -->
       <section id="tab-run" class="tab-panel" role="tabpanel">
+        <div id="run-return-banner" class="ds-callout ds-callout-info hidden" style="margin-bottom: 14px;"></div>
         <div class="grid">
           <aside class="left">
             <section class="ledger-card card-pad">
@@ -1376,7 +1400,7 @@
       </div>
       <p>どのタイミングの申込数を取得するか選んでください。</p>
       <div class="action-grid choice-grid">
-        <button data-counts="evening" type="button" class="btn btn-ghost choice-btn">
+        <button data-counts="evening" type="button" class="btn btn-primary choice-btn">
           <span class="btn-title">夕方分のみ</span>
           <span class="btn-note">夕方（17時・19時の両時間帯）の申込数を更新</span>
         </button>
@@ -1384,7 +1408,7 @@
           <span class="btn-title">夜の最終調整のみ</span>
           <span class="btn-note">夜（17時・19時の両時間帯）の申込数を更新</span>
         </button>
-        <button data-counts="both" type="button" class="btn btn-primary choice-btn">
+        <button data-counts="both" type="button" class="btn btn-ghost choice-btn">
           <span class="btn-title">両方（夕方＋夜）</span>
           <span class="btn-note">夕方と夜をまとめて更新</span>
         </button>

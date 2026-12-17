@@ -26,8 +26,8 @@ ALLOC_PHASE_LABELS = {
 }
 
 CONFIRM_WIN_MODE_LABELS = {
-    "capture": "DOM採取モード（安全・確定押下なし）",
-    "execute": "確定実行モード（検証済みセレクタ使用）",
+    "capture": "画面確認のみ（確定ボタンを押さない・安全）",
+    "execute": "確定実行（検証済み設定がある場合のみ）",
 }
 
 
@@ -231,7 +231,7 @@ def resolve_run_context(
                 return {
                     "ok": False,
                     "title": "アカウント未登録",
-                    "message": "有効なアカウントが1件も登録されていません。「アカウント & 設定」タブから登録または取り込みを行ってください。",
+                    "message": "有効なアカウントが1件も登録されていません。「アカウント管理」から名簿を取り込んでください。",
                 }
 
     return {
@@ -317,7 +317,7 @@ def build_run_summary(name, settings, context):
         f"対象月: {context.get('target_ym', '')}",
     ]
     if context.get("storage_mode", "sqlite") == "sqlite":
-        lines.append(f"保存先: ローカルDB ({context.get('db_path', '')})")
+        lines.append("保存先: アプリ内データ（ローカル保存）")
         if name == "抽選申し込み":
             phase = context.get("alloc_phase", "all")
             lines.append(f"申込対象フェーズ: {ALLOC_PHASE_LABELS.get(phase, phase)}")
