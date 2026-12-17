@@ -22,7 +22,7 @@
         </div>
         <nav class="workspace-nav" role="tablist" aria-label="メインワークスペース">
           <button type="button" class="workspace-btn active" role="tab" aria-selected="true" data-workspace="monthly">月ごとの申込み</button>
-          <button type="button" class="workspace-btn" role="tab" aria-selected="false" data-workspace="accounts">アカウント管理</button>
+          <button type="button" class="workspace-btn" role="tab" aria-selected="false" data-workspace="accounts">名簿・更新依頼 <span id="nav-renewals-badge" class="nav-badge hidden">0</span></button>
         </nav>
       </div>
 
@@ -37,9 +37,9 @@
           <span id="update-banner-text">新バージョンあり</span>
           <button id="banner-update-btn" type="button" class="btn btn-primary btn-sm">更新</button>
         </div>
-        <button id="open-log-btn" type="button" class="btn btn-ghost btn-sm">実行ログ</button>
-        <button id="open-help-btn" type="button" class="btn btn-ghost btn-sm">ヘルプ</button>
-        <button id="open-settings-btn" type="button" class="btn btn-ghost btn-sm" data-workspace="settings">設定</button>
+        <button id="open-log-btn" type="button" class="btn btn-quiet btn-sm">実行ログ</button>
+        <button id="open-help-btn" type="button" class="btn btn-quiet btn-sm">ヘルプ</button>
+        <button id="open-settings-btn" type="button" class="btn btn-quiet btn-sm" data-workspace="settings">設定</button>
       </div>
     </div>
   </header>
@@ -47,11 +47,11 @@
   <div id="demo-mode-banner" class="demo-mode-bar hidden" role="status" aria-live="polite">
     <div class="demo-mode-bar-inner">
       <div class="demo-mode-bar-left">
-        <span class="ds-badge ds-badge-warn">仮データ検証モード</span>
-        <span>本番データ・予約サイト・スプレッドシートには接続しません</span>
-        <span id="demo-mode-date" class="cell-subline"></span>
+        <span class="ds-badge ds-badge-warn">仮データモード</span>
+        <span>本番・予約サイトには接続しません</span>
+        <span id="demo-mode-date" class="demo-date-meta"></span>
       </div>
-      <button id="demo-reset-btn" type="button" class="btn btn-ghost btn-sm">仮データを最初からリセット</button>
+      <button id="demo-reset-btn" type="button" class="btn btn-quiet btn-sm">最初からリセット</button>
     </div>
   </div>
 
@@ -78,36 +78,48 @@
 
     <!-- WORKSPACE 1: MONTHLY -->
     <div id="workspace-monthly" class="workspace-view active">
-      <div class="monthly-nav-row">
-        <nav class="subtab-bar stepper-bar" role="tablist" aria-label="月ごとの申込み工程">
-          <button type="button" class="subtab-btn active" role="tab" aria-selected="true" data-tab="step1"><span class="step-dot" data-step-dot="1"></span>① 名義</button>
-          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-tab="plan"><span class="step-dot" data-step-dot="2"></span>② 計画</button>
-          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-tab="alloc"><span class="step-dot" data-step-dot="3"></span>③ 割り振り</button>
-          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-tab="step4"><span class="step-dot" data-step-dot="4"></span>④ 夕方</button>
-          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-tab="step5"><span class="step-dot" data-step-dot="5"></span>⑤ 照合</button>
-          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-tab="step6"><span class="step-dot" data-step-dot="6"></span>⑥ 夜調整</button>
-          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-tab="step7"><span class="step-dot" data-step-dot="7"></span>⑦ 夜反映</button>
-          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-tab="step8"><span class="step-dot" data-step-dot="8"></span>⑧ 当落</button>
-          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-tab="step9"><span class="step-dot" data-step-dot="9"></span>⑨ 選択</button>
-          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-tab="step10"><span class="step-dot" data-step-dot="10"></span>⑩ 確定</button>
-          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-tab="step11"><span class="step-dot" data-step-dot="11"></span>⑪ 予約</button>
-        </nav>
-
-        <div class="month-nav-tools">
+      <div class="monthly-nav-shell">
+        <div class="monthly-top-bar">
           <div class="month-picker" aria-label="対象利用月の選択">
-            <span class="month-label">利用月</span>
-            <button id="month-prev-btn" type="button" class="btn btn-ghost btn-sm" title="前月" aria-label="前月">&lt;</button>
+            <button id="month-prev-btn" type="button" class="btn btn-quiet btn-sm month-arrow-btn" title="前月" aria-label="前月">&lt;</button>
             <select id="target-year-select" class="input select-ym" aria-label="対象年"></select>
             <select id="target-month-select" class="input select-ym" aria-label="対象月"></select>
-            <button id="month-next-btn" type="button" class="btn btn-ghost btn-sm" title="次月" aria-label="次月">&gt;</button>
+            <button id="month-next-btn" type="button" class="btn btn-quiet btn-sm month-arrow-btn" title="次月" aria-label="次月">&gt;</button>
           </div>
+
+          <nav class="phase-nav" role="tablist" aria-label="月次フェーズ">
+            <button type="button" class="phase-btn active" role="tab" aria-selected="true" data-phase="prep">
+              <span class="phase-dot" data-phase-dot="prep"></span>準備・夕方
+            </button>
+            <button type="button" class="phase-btn" role="tab" aria-selected="false" data-phase="night">
+              <span class="phase-dot" data-phase-dot="night"></span>23時調整
+            </button>
+            <button type="button" class="phase-btn" role="tab" aria-selected="false" data-phase="results_phase">
+              <span class="phase-dot" data-phase-dot="results_phase"></span>当落・確定
+            </button>
+          </nav>
+
           <div class="utility-tab-group">
             <button type="button" class="subtab-btn util-tab-btn" role="tab" aria-selected="false" data-tab="results">結果一覧</button>
           </div>
         </div>
+
+        <nav id="monthly-substep-bar" class="subtab-bar substep-bar" role="tablist" aria-label="工程一覧">
+          <button type="button" class="subtab-btn active" role="tab" aria-selected="true" data-tab="step1" data-step-phase="prep"><span class="step-dot" data-step-dot="1"></span>① 名義</button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-tab="plan" data-step-phase="prep"><span class="step-dot" data-step-dot="2"></span>② 計画</button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-tab="alloc" data-step-phase="prep"><span class="step-dot" data-step-dot="3"></span>③ 割り振り</button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-tab="step4" data-step-phase="prep"><span class="step-dot" data-step-dot="4"></span>④ 夕方申込</button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-tab="step5" data-step-phase="prep"><span class="step-dot" data-step-dot="5"></span>⑤ 申込照合</button>
+          <button type="button" class="subtab-btn hidden" role="tab" aria-selected="false" data-tab="step6" data-step-phase="night"><span class="step-dot" data-step-dot="6"></span>⑥ 夜の調整</button>
+          <button type="button" class="subtab-btn hidden" role="tab" aria-selected="false" data-tab="step7" data-step-phase="night"><span class="step-dot" data-step-dot="7"></span>⑦ 夜の反映</button>
+          <button type="button" class="subtab-btn hidden" role="tab" aria-selected="false" data-tab="step8" data-step-phase="results_phase"><span class="step-dot" data-step-dot="8"></span>⑧ 当落確認</button>
+          <button type="button" class="subtab-btn hidden" role="tab" aria-selected="false" data-tab="step9" data-step-phase="results_phase"><span class="step-dot" data-step-dot="9"></span>⑨ 確保選択</button>
+          <button type="button" class="subtab-btn hidden" role="tab" aria-selected="false" data-tab="step10" data-step-phase="results_phase"><span class="step-dot" data-step-dot="10"></span>⑩ 当選確定</button>
+          <button type="button" class="subtab-btn hidden" role="tab" aria-selected="false" data-tab="step11" data-step-phase="results_phase"><span class="step-dot" data-step-dot="11"></span>⑪ 予約・締め</button>
+        </nav>
       </div>
 
-      <div id="monthly-resume-banner" class="resume-banner">
+      <div id="monthly-resume-banner" class="resume-banner hidden">
         <div class="resume-banner-left">
           <span id="resume-badge" class="ds-badge ds-badge-neutral">確認中</span>
           <div class="resume-copy">
@@ -122,12 +134,10 @@
       <section id="tab-step1" class="tab-panel active" role="tabpanel">
         <div class="canvas-header">
           <div>
-            <h1 class="canvas-title">① 有効アカウント確認</h1>
-            <p class="canvas-sub" id="step1-subtitle">-- 年 -- 月 利用分　／　名簿全員が対象</p>
+            <h1 class="canvas-title">① 今月の名義確認</h1>
+            <p class="canvas-sub" id="step1-subtitle">-- 年 -- 月 利用分</p>
           </div>
           <div class="toolbar-actions">
-            <button id="step1-sync-roster-btn" type="button" class="btn btn-ghost">名簿を再読込</button>
-            <button id="step1-open-accounts-btn" type="button" class="btn btn-ghost">名簿一覧へ</button>
             <button id="step1-primary-btn" type="button" class="btn btn-primary">全員の状況を確認</button>
           </div>
         </div>
@@ -172,9 +182,10 @@
           <div class="ledger-card-header">
             <div>
               <div class="ledger-card-title">対象者一覧</div>
-              <div class="ledger-card-sub">要確認・未確認を先頭に表示します。利用可能者から夜に温存する人を選べます。</div>
+              <div class="ledger-card-sub">利用可能者から夜に温存する人を選べます。</div>
             </div>
             <div class="toolbar-actions">
+              <button id="step1-sync-roster-btn" type="button" class="btn btn-ghost btn-sm">名簿を再読込</button>
               <input id="step1-search-input" class="input input-md" type="text" placeholder="名前・会員番号・紹介者" aria-label="対象者を検索" />
               <div class="segmented" id="step1-filter-pills" role="group" aria-label="状態フィルタ">
                 <button type="button" class="seg-btn active" data-step1-filter="all">すべて</button>
@@ -382,7 +393,7 @@
         <div id="step2-events-container" class="step2-events-list"></div>
 
         <!-- STEP 2 FOOTER HANDOFF BAR -->
-        <div class="step2-footer-bar">
+        <div id="step2-footer-bar" class="step2-footer-bar">
           <button id="step2-unresolved-btn" type="button" class="link-inline step2-unresolved-text"></button>
           <div class="toolbar-actions">
             <button id="step2-handoff-footer-btn" type="button" class="btn btn-ghost">③に渡す内容を確認</button>
@@ -541,7 +552,7 @@
         <div class="canvas-header">
           <div>
             <h1 class="canvas-title">④ 夕方申込み実行</h1>
-            <p class="canvas-sub" id="step4-subtitle">③で確定した版に沿って、対象枠の送信状態と途中停止後の再開を管理します。</p>
+            <p class="canvas-sub" id="step4-subtitle">確定した割り振りに沿って夕方分を申し込みます。</p>
           </div>
           <div class="toolbar-actions">
             <button id="step4-run-tool-btn" type="button" class="btn btn-primary">夕方申込みを実行</button>
@@ -554,7 +565,6 @@
           <div class="ledger-card-header">
             <div>
               <div class="ledger-card-title">夕方申込み一覧</div>
-              <div class="muted-text">結果不明（サイト確認待ち）・送信済みは自動再送対象になりません（⑤で照合します）</div>
             </div>
             <details class="more-actions-menu">
               <summary class="btn btn-ghost btn-sm">手動記録・停止 ▾</summary>
@@ -587,7 +597,7 @@
         <div class="canvas-header">
           <div>
             <h1 class="canvas-title">⑤ 申込内容確認・照合</h1>
-            <p class="canvas-sub">サイトの「申し込み内容確認」結果を取り込み、未反映・予定外・他種目を正確に切り分けます。</p>
+            <p class="canvas-sub">サイトの申込一覧と突き合わせて一致を確認します。</p>
           </div>
           <div class="toolbar-actions">
             <button id="step5-run-tool-btn" type="button" class="btn btn-primary">申込状況を取得して照合</button>
@@ -598,7 +608,7 @@
 
         <div class="ledger-card">
           <div class="ledger-card-header">
-            <div class="ledger-card-title">枠別 夕方確定票数（⑥の差引基準）</div>
+            <div class="ledger-card-title">枠別 夕方確定票数</div>
             <button id="step5-reconcile-btn" type="button" class="btn btn-ghost btn-sm">取得済みデータで再照合</button>
           </div>
           <div class="table-wrap-clean">
@@ -668,7 +678,7 @@
         <div class="canvas-header">
           <div>
             <h1 class="canvas-title">⑥ 23時の再調整</h1>
-            <p class="canvas-sub">夕方確定分と夜の申込数をもとに、変更なしで確定するか追加・移動・取消を提案します。</p>
+            <p class="canvas-sub">夜の申込数を見て、追加・移動・取消を決めます。</p>
           </div>
           <div class="toolbar-actions">
             <button id="step6-fetch-counts-btn" type="button" class="btn btn-ghost">夜の申込数を取得</button>
@@ -680,7 +690,7 @@
 
         <div class="ledger-card">
           <div class="ledger-card-header">
-            <div class="ledger-card-title">枠別の状況（公園別の自分たち確認分のみ差引）</div>
+            <div class="ledger-card-title">枠別の状況</div>
           </div>
           <div class="table-wrap-clean">
             <table class="ledger-table">
@@ -765,7 +775,7 @@
         <div class="canvas-header">
           <div>
             <h1 class="canvas-title">⑦ 夜の反映確認・再開</h1>
-            <p class="canvas-sub">手動取消・夜追加の実行状態と、移動（取消＋追加）のサイト反映状況を確認します。</p>
+            <p class="canvas-sub">承認した夜の変更を実行し、サイト反映を確認します。</p>
           </div>
           <div class="toolbar-actions">
             <button id="step7-run-apply-btn" type="button" class="btn btn-primary">夜追加を実行</button>
@@ -829,7 +839,7 @@
         <div class="canvas-header">
           <div>
             <h1 class="canvas-title">⑧ 当落結果の確認</h1>
-            <p class="canvas-sub">最終申込み一覧とサイトの当落結果を照合します（取得不能・未確認を落選にしません）。</p>
+            <p class="canvas-sub">サイトの当落結果を取り込んで確認します。</p>
           </div>
           <div class="toolbar-actions">
             <button id="step8-run-elect-btn" type="button" class="btn btn-primary">当落結果を取得して照合</button>
@@ -865,7 +875,7 @@
         <div class="canvas-header">
           <div>
             <h1 class="canvas-title">⑨ 確保枠の選択</h1>
-            <p class="canvas-sub">当選枠の中から実際に確保する枠を選びます（同じ人の複数当選も個別に判断できます）。</p>
+            <p class="canvas-sub">当選枠から確保する枠を選びます。</p>
           </div>
           <div class="toolbar-actions">
             <button id="step9-skip-all-btn" type="button" class="btn btn-ghost">すべて見送る</button>
@@ -881,18 +891,20 @@
         <div class="canvas-header">
           <div>
             <h1 class="canvas-title">⑩ 当選確定（安全確認）</h1>
-            <p class="canvas-sub">⑨で選んだ枠ごとに「利用目的」「予定人数」を必ず揃えて手続き状況を記録します。</p>
+            <p class="canvas-sub">選んだ枠の利用目的・人数を入力して確定を記録します。</p>
           </div>
           <div class="toolbar-actions">
             <button id="step10-run-capture-btn" type="button" class="btn btn-ghost">サイト画面を確認（安全モード）</button>
             <button id="step10-goto-step11-btn" type="button" class="btn btn-primary">⑪ 予約照合へ →</button>
           </div>
         </div>
-        <div id="step10-safety-banner" class="ds-callout ds-callout-info"></div>
         <div id="step10-summary-strip" class="kpi-strip"></div>
         <div class="ledger-card">
           <div class="ledger-card-header">
-            <div class="ledger-card-title">確保枠の確定手続き</div>
+            <div>
+              <div class="ledger-card-title">確保枠の確定手続き</div>
+              <div id="step10-safety-banner" class="ledger-card-sub">安全モード: サイト上の確定ボタンは自動押下しません</div>
+            </div>
           </div>
           <div class="step10-bulk-bar">
             <input id="step10-bulk-purpose" type="text" class="input input-md" placeholder="一括入力: 利用目的（例: 軟式テニス練習）" aria-label="利用目的の一括入力" />
@@ -923,7 +935,7 @@
         <div class="canvas-header">
           <div>
             <h1 class="canvas-title">⑪ 予約照合・月次締め</h1>
-            <p class="canvas-sub">今月・テニスのみを集計し、公園・時間帯ごとに不足と超過を分けて集計します。</p>
+            <p class="canvas-sub">予約一覧と照合し、今月の確保数を確定します。</p>
           </div>
           <div class="toolbar-actions">
             <button id="step11-run-reserve-btn" type="button" class="btn btn-primary">予約状況を取得して照合</button>
@@ -935,7 +947,7 @@
 
         <div class="ledger-card">
           <div class="ledger-card-header">
-            <div class="ledger-card-title">枠別の最終確保数（不足・超過を公園／時間帯別で計算）</div>
+            <div class="ledger-card-title">枠別の最終確保数</div>
             <button id="step11-reconcile-btn" type="button" class="btn btn-ghost btn-sm">取得済みデータで再照合</button>
           </div>
           <div class="table-wrap-clean">
@@ -962,7 +974,7 @@
           <div class="ledger-card-header" style="padding:0 0 10px 0;border:0;">
             <div>
               <div class="ledger-card-title">月次締め</div>
-              <div class="muted-text">反映待ち・取得失敗・重複が残っている場合は事情メモを入力して確認の上で締めます。</div>
+              <div class="muted-text">未解消項目がある場合は事情メモを入力して締めます。</div>
             </div>
             <div class="toolbar-actions">
               <input id="step11-closure-note" class="input input-md" type="text" placeholder="月次締めメモ（未解消時の事情等）" />
@@ -1013,18 +1025,18 @@
 
       <div class="canvas-header">
         <div>
-          <h1 class="canvas-title">アカウント管理</h1>
+          <h1 class="canvas-title">名簿・更新依頼</h1>
           <div class="canvas-sub-row">
             <span id="roster-meta-subline" class="canvas-sub">固定タブを確認中</span>
-            <button id="roster-config-btn" type="button" class="link-inline">接続先・固定タブを設定</button>
+            <button id="roster-config-btn" type="button" class="link-inline hidden">接続先・固定タブを設定</button>
           </div>
         </div>
         <div class="toolbar-actions">
-          <button id="roster-sync-btn" type="button" class="btn btn-ghost">名簿を同期</button>
+          <button id="roster-sync-btn" type="button" class="btn btn-ghost">名簿を読み込む</button>
         </div>
       </div>
 
-      <nav class="subtab-bar" role="tablist" aria-label="アカウント管理メニュー">
+      <nav class="subtab-bar" role="tablist" aria-label="名簿・更新依頼メニュー">
         <button type="button" class="subtab-btn active" role="tab" aria-selected="true" data-acc-tab="roster">
           <span>名簿一覧</span>
           <span id="roster-tab-count" class="tab-count-pill">0</span>
@@ -1047,7 +1059,7 @@
           <div class="ledger-card-header">
             <div>
               <div class="ledger-card-title">登録 <span id="roster-count-num">0</span>人</div>
-              <div class="ledger-card-sub" id="roster-diff-subline">有効期限とペナルティはサイトの確認結果を表示</div>
+              <div class="ledger-card-sub" id="roster-diff-subline">行をクリックすると詳細表示・個別再確認ができます</div>
             </div>
             <div class="toolbar-actions">
               <input id="roster-search-input" class="input input-md" type="text" placeholder="名前・会員番号・紹介者" aria-label="名簿一覧を検索" />
@@ -1059,15 +1071,7 @@
                 <option value="suspended">一時停止中</option>
                 <option value="removed">名簿外</option>
               </select>
-              <button id="roster-open-sheet-btn" type="button" class="btn btn-ghost btn-sm">スプレッドシートを開く</button>
-            </div>
-          </div>
-
-          <div id="roster-selection-bar" class="selection-bar hidden">
-            <span id="roster-selection-count" class="muted-text">0人選択中</span>
-            <div class="toolbar-actions">
-              <button id="roster-recheck-selected-btn" type="button" class="btn btn-primary btn-sm">選択した人を再確認</button>
-              <button id="roster-clear-selection-btn" type="button" class="btn btn-ghost btn-sm">選択解除</button>
+              <button id="roster-open-sheet-btn" type="button" class="btn btn-quiet btn-sm">名簿を開く</button>
             </div>
           </div>
 
@@ -1075,7 +1079,6 @@
             <table class="ledger-table">
               <thead>
                 <tr>
-                  <th style="width: 36px;"><input id="roster-select-all" type="checkbox" aria-label="表示行をすべて選択" /></th>
                   <th>名前</th>
                   <th>会員番号</th>
                   <th>有効期限</th>
@@ -1137,7 +1140,7 @@
         <div class="renewals-header">
           <div>
             <h2 class="subview-title">固定名簿への反映状況</h2>
-            <div class="subview-sub">確認に成功した有効期限・ペナルティの変更分をセル照合のうえ反映します。未反映だけでサイトの再確認は不要です。</div>
+            <div class="subview-sub">確認済みの有効期限・ペナルティを名簿へ反映します。</div>
           </div>
           <div class="toolbar-actions">
             <button id="wb-resync-btn" type="button" class="btn btn-ghost">名簿を再読込</button>
@@ -1197,12 +1200,12 @@
       <div class="canvas-header">
         <div>
           <h1 class="canvas-title">アプリ設定 &amp; 名簿接続</h1>
-          <p class="canvas-sub">固定名簿スプレッドシート、共通設定、公園マスタ、バージョン確認と更新を行います。</p>
+          <p class="canvas-sub">パスワード・同時実行数・固定名簿の接続先・バックアップを管理します。</p>
         </div>
         <span id="app-version-badge" class="ds-badge ds-badge-brand">v2.0.7</span>
       </div>
 
-      <div id="tab-settings" class="settings-split">
+      <div id="tab-settings" class="settings-stack">
         <div class="ledger-card card-pad settings-side-card">
           <div class="ledger-section-title">基本設定 &amp; 固定名簿接続</div>
           <div class="settings-grid compact-settings">
@@ -1312,39 +1315,42 @@
           <div id="update-status-box" class="muted-text" style="white-space: pre-wrap;">「更新を確認」を押すと最新バージョンを確認します。</div>
         </div>
 
-        <div class="ledger-card">
-          <div class="ledger-card-header">
-            <div>
-              <div class="ledger-card-title">ローカル台帳メンテナンス・CSV/Excel入出力（<span id="acc-stats-label">0件</span>）</div>
+        <details class="legacy-details settings-legacy-ledger">
+          <summary>ローカル台帳の手動編集・CSV/Excel入出力（<span id="acc-stats-label">0件</span>・通常は不要）</summary>
+          <div class="ledger-card">
+            <div class="ledger-card-header">
+              <div>
+                <div class="ledger-card-title">ローカル台帳メンテナンス・CSV/Excel入出力</div>
+              </div>
+              <div class="toolbar-actions">
+                <input id="acc-search-input" class="input input-md" type="text" placeholder="番号・名前・メモ" />
+                <button id="acc-add-btn" type="button" class="btn btn-ghost btn-sm">+ 個別追加</button>
+                <button id="acc-import-csv-btn" type="button" class="btn btn-ghost btn-sm">CSV取込</button>
+                <button id="acc-import-xlsx-btn" type="button" class="btn btn-ghost btn-sm">Excel取込</button>
+                <button id="acc-import-sheets-btn" type="button" class="btn btn-ghost btn-sm">旧シート取込</button>
+                <button id="acc-export-csv-btn" type="button" class="btn btn-ghost btn-sm">CSV出力</button>
+              </div>
             </div>
-            <div class="toolbar-actions">
-              <input id="acc-search-input" class="input input-md" type="text" placeholder="番号・名前・メモ" />
-              <button id="acc-add-btn" type="button" class="btn btn-ghost btn-sm">+ 個別追加</button>
-              <button id="acc-import-csv-btn" type="button" class="btn btn-ghost btn-sm">CSV取込</button>
-              <button id="acc-import-xlsx-btn" type="button" class="btn btn-ghost btn-sm">Excel取込</button>
-              <button id="acc-import-sheets-btn" type="button" class="btn btn-ghost btn-sm">旧シート取込</button>
-              <button id="acc-export-csv-btn" type="button" class="btn btn-ghost btn-sm">CSV出力</button>
+            <div class="table-wrap-clean">
+              <table class="ledger-table">
+                <thead>
+                  <tr>
+                    <th>会員番号</th>
+                    <th>名義人</th>
+                    <th>有効</th>
+                    <th>夜温存</th>
+                    <th>ペナルティ</th>
+                    <th>有効期限</th>
+                    <th>最終確認</th>
+                    <th>メモ</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody id="accounts-tbody"></tbody>
+              </table>
             </div>
           </div>
-          <div class="table-wrap-clean">
-            <table class="ledger-table">
-              <thead>
-                <tr>
-                  <th>会員番号</th>
-                  <th>名義人</th>
-                  <th>有効</th>
-                  <th>夜温存</th>
-                  <th>ペナルティ</th>
-                  <th>有効期限</th>
-                  <th>最終確認</th>
-                  <th>メモ</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody id="accounts-tbody"></tbody>
-            </table>
-          </div>
-        </div>
+        </details>
       </div>
     </div>
   </main>

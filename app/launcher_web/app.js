@@ -8,6 +8,8 @@ const state = {
   activeWorkspace: 'monthly',
   prevWorkspace: 'monthly',
   activeTab: 'step1',
+  activePhase: 'prep',
+  lastTabByPhase: { prep: 'step1', night: 'step6', results_phase: 'step8' },
   activeAccTab: 'roster',
   returnTarget: null,
   targetYm: '',
@@ -352,6 +354,7 @@ function switchTab(tabName) {
   }
   const prevTab = state.activeTab;
   state.activeTab = tabName;
+  syncPhaseNavigation(tabName);
   qsa('#workspace-monthly .subtab-btn').forEach((btn) => {
     const active = btn.dataset.tab === tabName;
     btn.classList.toggle('active', active);
@@ -749,7 +752,7 @@ function renderStep1(data) {
 
   const subEl = qs('step1-subtitle');
   if (subEl) {
-    subEl.textContent = `${formatYmLabel(data.target_ym)} 利用分　／　名簿全員が対象`;
+    subEl.textContent = `${formatYmLabel(data.target_ym)} 利用分`;
   }
 
   const summaryTitle = qs('step1-checked-summary');
@@ -883,9 +886,9 @@ function renderStep1(data) {
     if (data.stage === 'partial') {
       nextHint.textContent = `残り ${c.pending_recheck || 0}人を確認すると②の本数が確定します。`;
     } else if (data.stage === 'zero_available') {
-      nextHint.textContent = '利用できる名義がありません。「名簿・更新依頼を確認」または右上の「名簿一覧へ」から確認してください。';
+      nextHint.textContent = '利用できる名義がありません。「名簿・更新依頼を確認」から確認してください。';
     } else if (data.stage === 'no_roster') {
-      nextHint.textContent = 'まず「アカウント管理で名簿を読み込む」から固定名簿を取り込んでください。';
+      nextHint.textContent = 'まず固定名簿スプレッドシートを読み込みます。';
     } else {
       nextHint.textContent = '';
     }
@@ -893,7 +896,10 @@ function renderStep1(data) {
 
   const primaryBtn = qs('step1-primary-btn');
   if (primaryBtn && data.next_action) {
-    if (data.stage === 'decide_reserve' || data.stage === 'ready_for_step2') {
+    if (data.stage === 'no_roster') {
+      primaryBtn.textContent = '名簿を読み込む';
+      primaryBtn.dataset.step1Action = 'sync_roster';
+    } else if (data.stage === 'decide_reserve' || data.stage === 'ready_for_step2') {
       primaryBtn.textContent = '② コート・票数の決定へ';
       primaryBtn.dataset.step1Action = data.stage === 'decide_reserve' ? 'confirm_reserve' : 'go_step2';
     } else if (data.stage === 'partial') {
@@ -908,9 +914,9 @@ function renderStep1(data) {
     }
   }
 
-  // Decide whether to expand the target list cleanly
-  const hasPendingOrZero = (c.pending_recheck || 0) > 0 || (c.available || 0) === 0;
-  const openList = state.step1ListOpen === null ? hasPendingOrZero : state.step1ListOpen;
+  // Only auto-expand member table when partial/blocked or user explicitly opened it
+  const shouldAutoOpen = data.stage === 'partial' || data.stage === 'zero_available' || (c.needs_review || 0) > 0;
+  const openList = state.step1ListOpen === null ? shouldAutoOpen : state.step1ListOpen;
   const membersCard = qs('step1-members-card');
   const toggleBtn = qs('step1-toggle-list-btn');
   if (membersCard) {
@@ -1069,16 +1075,26 @@ function renderAccountWorkspaceSummary(summary) {
     subline.textContent = `${tabTxt}　${loadedTxt}`;
   }
 
+  const configBtn = qs('roster-config-btn');
+  if (configBtn) {
+    configBtn.classList.toggle('hidden', Boolean(rc.tab_name));
+  }
+
   const rosterCount = qs('roster-tab-count');
   if (rosterCount) {
     rosterCount.textContent = String(summary.in_roster_count || 0);
   }
 
   const renBadge = qs('renewals-tab-badge');
+  const navRenBadge = qs('nav-renewals-badge');
   const renTotal = Number(summary.renewal_total_count || 0);
   if (renBadge) {
     renBadge.textContent = String(renTotal);
     renBadge.classList.toggle('hidden', renTotal === 0);
+  }
+  if (navRenBadge) {
+    navRenBadge.textContent = String(renTotal);
+    navRenBadge.classList.toggle('hidden', renTotal === 0);
   }
 
   const wbBadge = qs('writeback-tab-badge');
@@ -1134,16 +1150,14 @@ function renderRosterAccounts() {
   if (!filtered.length) {
     const emptyMsg =
       accounts.length === 0
-        ? 'まだ名簿が読み込まれていません。上の「名簿を同期」から固定タブを取り込んでください。'
+        ? 'まだ名簿が読み込まれていません。上の「名簿を読み込む」から固定タブを取り込んでください。'
         : '条件に一致するアカウントがありません。';
-    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--text-secondary);padding:24px;">${emptyMsg}</td></tr>`;
-    updateRosterSelectedUi();
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--text-secondary);padding:24px;">${emptyMsg}</td></tr>`;
     return;
   }
 
   tbody.innerHTML = filtered
     .map((a) => {
-      const checked = state.rosterSelected.has(a.user_id) ? 'checked' : '';
       let expSub = '';
       let expSubCls = 'cell-subline';
       if (a.renewal_category === 'expired') {
@@ -1183,8 +1197,7 @@ function renderRosterAccounts() {
           ? `<div class="cell-subline is-warn">${escapeHtml(a.review_reasons[0])}</div>`
           : '';
 
-      return `<tr data-user-id="${escapeHtml(a.user_id)}" class="${checked ? 'is-selected-row' : ''}">
-        <td><input type="checkbox" class="roster-row-check" ${checked} aria-label="${escapeHtml(a.owner_name || r_uid(a))} を選択" /></td>
+      return `<tr data-user-id="${escapeHtml(a.user_id)}">
         <td>
           <div class="cell-primary">${escapeHtml(a.owner_name || '-')}</div>
         </td>
@@ -1202,16 +1215,36 @@ function renderRosterAccounts() {
 
   tbody.querySelectorAll('tr[data-user-id]').forEach((tr) => {
     const uid = tr.dataset.userId;
-    const cb = tr.querySelector('.roster-row-check');
-    cb.addEventListener('change', (e) => {
-      if (e.target.checked) state.rosterSelected.add(uid);
-      else state.rosterSelected.delete(uid);
-      tr.classList.toggle('is-selected-row', e.target.checked);
-      updateRosterSelectedUi();
+    const acc = filtered.find((x) => x.user_id === uid);
+    if (!acc) return;
+    tr.addEventListener('click', () => {
+      const reqLabel =
+        acc.request_status === 'requested'
+          ? '依頼済み'
+          : acc.renewal_category === 'due_soon' || acc.renewal_category === 'expired'
+            ? '未依頼'
+            : '対象外';
+      const expText = acc.expiry_date ? `${acc.expiry_date}${acc.renewal_label ? `（${acc.renewal_label}）` : ''}` : '不明';
+      showDetailModal(
+        `${acc.owner_name || uid} の詳細`,
+        [
+          ['会員番号', `<span class="cell-mono">${escapeHtml(acc.user_id)}</span>`],
+          ['有効期限', escapeHtml(expText)],
+          ['ペナルティ', escapeHtml(acc.penalty_status || 'なし')],
+          ['紹介者', escapeHtml(acc.referrer || '未登録')],
+          ['更新依頼', escapeHtml(reqLabel)],
+          ['最終確認', escapeHtml(formatShortTimestamp(acc.last_checked_at) || '未確認')],
+        ],
+        [
+          {
+            label: 'この人だけ再確認',
+            cls: 'btn btn-primary btn-sm',
+            onClick: () => startLimitVerification([uid], ''),
+          },
+        ]
+      );
     });
   });
-
-  updateRosterSelectedUi();
 }
 
 function r_uid(a) {
@@ -1931,7 +1964,12 @@ function renderStep2(data) {
     }
   }
 
-  // Footer summary
+  // Footer summary & visibility
+  const footerBar = qs('step2-footer-bar');
+  const footerHandoffBtn = qs('step2-handoff-footer-btn');
+  if (footerBar) footerBar.classList.toggle('hidden', events.length === 0);
+  if (footerHandoffBtn) footerHandoffBtn.classList.toggle('hidden', events.length < 3);
+
   const unresBtn = qs('step2-unresolved-btn');
   if (unresBtn) {
     const parts = [];
@@ -2166,18 +2204,74 @@ const STEP_NUM_TO_TAB = {
   11: 'step11',
 };
 
-function syncResumeBannerCta() {
-  const ctaBtn = qs('resume-cta-btn');
-  if (!ctaBtn) return;
-  if (!state.resumeSummary) {
-    ctaBtn.disabled = true;
+const PHASE_STEPS = {
+  prep: ['step1', 'plan', 'alloc', 'step4', 'step5'],
+  night: ['step6', 'step7'],
+  results_phase: ['step8', 'step9', 'step10', 'step11'],
+};
+
+const TAB_TO_PHASE = {
+  step1: 'prep',
+  plan: 'prep',
+  alloc: 'prep',
+  step4: 'prep',
+  step5: 'prep',
+  step6: 'night',
+  step7: 'night',
+  step8: 'results_phase',
+  step9: 'results_phase',
+  step10: 'results_phase',
+  step11: 'results_phase',
+};
+
+const PHASE_STEP_NUMS = {
+  prep: [1, 2, 3, 4, 5],
+  night: [6, 7],
+  results_phase: [8, 9, 10, 11],
+};
+
+function syncPhaseNavigation(tabName) {
+  const substepBar = qs('monthly-substep-bar');
+  if (tabName === 'results') {
+    qsa('.phase-btn').forEach((btn) => {
+      btn.classList.remove('active');
+      btn.setAttribute('aria-selected', 'false');
+    });
+    if (substepBar) substepBar.classList.add('hidden');
     return;
   }
-  ctaBtn.disabled = false;
+  const phase = TAB_TO_PHASE[tabName] || 'prep';
+  state.activePhase = phase;
+  state.lastTabByPhase[phase] = tabName;
+  if (substepBar) {
+    substepBar.classList.remove('hidden');
+    substepBar.querySelectorAll('[data-step-phase]').forEach((btn) => {
+      btn.classList.toggle('hidden', btn.dataset.stepPhase !== phase);
+    });
+  }
+  qsa('.phase-btn').forEach((btn) => {
+    const active = btn.dataset.phase === phase;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+}
+
+function syncResumeBannerCta() {
+  const banner = qs('monthly-resume-banner');
+  const ctaBtn = qs('resume-cta-btn');
+  if (!state.resumeSummary) {
+    if (banner) banner.classList.add('hidden');
+    if (ctaBtn) ctaBtn.disabled = true;
+    return;
+  }
+  if (ctaBtn) ctaBtn.disabled = false;
   const targetTab = STEP_NUM_TO_TAB[state.resumeSummary.current_step] || 'step1';
-  ctaBtn.dataset.gotoTab = targetTab;
-  const alreadyOnTarget = state.activeWorkspace === 'monthly' && state.activeTab === targetTab;
-  ctaBtn.classList.toggle('hidden', alreadyOnTarget);
+  if (ctaBtn) ctaBtn.dataset.gotoTab = targetTab;
+  const alreadyOnTarget =
+    state.activeWorkspace === 'monthly' &&
+    (state.activeTab === targetTab || (Boolean(state.resumeSummary.month_closed) && state.activeTab === 'step11'));
+  if (banner) banner.classList.toggle('hidden', alreadyOnTarget);
+  if (ctaBtn) ctaBtn.classList.toggle('hidden', alreadyOnTarget);
 }
 
 function renderMonthlyResumeSummary(summary) {
@@ -2219,6 +2313,17 @@ function renderMonthlyResumeSummary(summary) {
     if (!dot) return;
     dot.className = `step-dot is-${stMap[k]}`;
   });
+  Object.keys(PHASE_STEP_NUMS).forEach((phaseKey) => {
+    const pDot = document.querySelector(`[data-phase-dot="${phaseKey}"]`);
+    if (!pDot) return;
+    const nums = PHASE_STEP_NUMS[phaseKey];
+    const statuses = nums.map((n) => stMap[String(n)] || 'pending');
+    let cls = 'phase-dot';
+    if (statuses.some((s) => s === 'warning')) cls += ' is-warn';
+    else if (statuses.every((s) => s === 'done' || s === 'skipped')) cls += ' is-done';
+    else if (statuses.some((s) => s === 'current')) cls += ' is-current';
+    pDot.className = cls;
+  });
 }
 
 async function loadMonthlyResumeSummary() {
@@ -2234,7 +2339,7 @@ function renderKpiStrip(containerId, tiles) {
   el.innerHTML = tiles
     .map(
       (t) =>
-        `<div class="kpi-tile"><span class="kpi-tile-label">${escapeHtml(t.label)}</span><span class="kpi-tile-value">${escapeHtml(String(t.value))}</span></div>`
+        `<span class="kpi-strip-item"><span>${escapeHtml(t.label)}</span><strong>${escapeHtml(String(t.value))}</strong></span>`
     )
     .join('');
 }
@@ -3264,7 +3369,7 @@ function renderStep10(data) {
   state.step10Data = data;
   const sBanner = qs('step10-safety-banner');
   if (sBanner) {
-    sBanner.textContent = '安全のため、サイト上の確定ボタンは自動押下しません。確認ツールまたはサイト上で確定手続きを行った後、下の欄に利用目的・予定人数を入力して「確定記録」を押してください。';
+    sBanner.textContent = '安全モード: サイト上の確定ボタンは自動押下しません。手続き後に利用目的・予定人数を記録してください。';
   }
   const s = data.summary || {};
   const canStep11 = Boolean(data.can_proceed_to_step11);
@@ -3911,6 +4016,21 @@ qsa('[data-acc-tab]').forEach((btn) => {
   btn.addEventListener('click', () => switchAccountTab(btn.dataset.accTab));
 });
 
+qsa('.phase-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const phase = btn.dataset.phase;
+    const steps = PHASE_STEPS[phase] || [];
+    if (!steps.length) return;
+    const currentTab = state.resumeSummary ? STEP_NUM_TO_TAB[state.resumeSummary.current_step] : null;
+    if (currentTab && steps.includes(currentTab)) {
+      switchTab(currentTab);
+      return;
+    }
+    const remembered = state.lastTabByPhase[phase];
+    switchTab(remembered && steps.includes(remembered) ? remembered : steps[0]);
+  });
+});
+
 qsa('#workspace-monthly .subtab-btn').forEach((btn) => {
   btn.addEventListener('click', () => switchTab(btn.dataset.tab));
 });
@@ -3927,7 +4047,17 @@ if (monthNextBtn) monthNextBtn.addEventListener('click', () => shiftTargetMonth(
 // Step 1 events
 qs('step1-primary-btn').addEventListener('click', async () => {
   const action = qs('step1-primary-btn').dataset.step1Action || 'verify_all';
-  if (action === 'open_accounts') {
+  if (action === 'sync_roster') {
+    const res = await window.pywebview.api.sync_fixed_roster(state.targetYm);
+    if (!res || !res.ok) {
+      openFixedRosterModal();
+      return;
+    }
+    await loadAccountWorkspaceSummary();
+    await loadRosterAccounts();
+    await loadStep1();
+    await loadMonthlyResumeSummary();
+  } else if (action === 'open_accounts') {
     switchWorkspace('accounts', { fromMonthly: true, accTab: 'roster' });
   } else if (action === 'open_renewals') {
     switchWorkspace('accounts', { fromMonthly: true, accTab: 'renewals' });
@@ -3957,15 +4087,13 @@ qs('step1-toggle-list-btn').addEventListener('click', () => {
 qs('step1-sync-roster-btn').addEventListener('click', async () => {
   const res = await window.pywebview.api.sync_fixed_roster(state.targetYm);
   if (!res || !res.ok) {
-    await showAlert('名簿の読み込み', (res && res.message) || '読み込めませんでした。「アカウント管理」で固定タブを設定してください。');
+    openFixedRosterModal();
     return;
   }
   await loadAccountWorkspaceSummary();
+  await loadRosterAccounts();
   await loadStep1();
-});
-
-qs('step1-open-accounts-btn').addEventListener('click', () => {
-  switchWorkspace('accounts', { fromMonthly: true, accTab: 'roster' });
+  await loadMonthlyResumeSummary();
 });
 
 qs('step1-go-writeback-btn').addEventListener('click', () => {
@@ -4075,24 +4203,6 @@ qs('roster-sync-btn').addEventListener('click', async () => {
 qs('roster-search-input').addEventListener('input', () => renderRosterAccounts());
 qs('roster-filter-select').addEventListener('change', (e) => {
   state.rosterFilter = e.target.value || 'all';
-  renderRosterAccounts();
-});
-
-qs('roster-select-all').addEventListener('change', (e) => {
-  qsa('#roster-accounts-tbody tr[data-user-id]').forEach((tr) => {
-    const uid = tr.dataset.userId;
-    if (e.target.checked) state.rosterSelected.add(uid);
-    else state.rosterSelected.delete(uid);
-  });
-  renderRosterAccounts();
-});
-
-qs('roster-recheck-selected-btn').addEventListener('click', () => {
-  const ids = Array.from(state.rosterSelected);
-  if (ids.length) startLimitVerification(ids, '');
-});
-qs('roster-clear-selection-btn').addEventListener('click', () => {
-  state.rosterSelected.clear();
   renderRosterAccounts();
 });
 
