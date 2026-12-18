@@ -798,6 +798,54 @@ body {
   line-height: 1.6;
 }
 
+.step2-budget-bar {
+  position: sticky;
+  top: 0;
+  z-index: 15;
+  padding: 12px 18px;
+}
+
+#step6-matrix-tbody td:nth-child(2),
+#step5-slots-tbody td:nth-child(3),
+#step11-slots-tbody td:nth-child(3) {
+  white-space: nowrap;
+}
+
+.step2-budget-night {
+  color: var(--brand);
+}
+
+.step2-flow-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 16px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.step2-flow-steps {
+  display: flex;
+  align-items: center;
+  gap: 14px 20px;
+  flex-wrap: wrap;
+}
+
+.step2-flow-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.step2-flow-num {
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
 .step2-action-bar {
   display: flex;
   flex-direction: column;
@@ -814,6 +862,36 @@ body {
 
 .step2-legend-subline {
   line-height: 1.45;
+}
+
+.step-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.step-footer-flow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 12px 18px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  flex-wrap: wrap;
+}
+
+.btn.is-picked-confirm {
+  background: var(--brand-soft);
+  border-color: var(--brand);
+  color: var(--brand);
+}
+
+.btn.is-picked-confirm:hover:not(:disabled) {
+  background: #d5e6d0;
 }
 
 .step3-view-bar {
@@ -976,14 +1054,6 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-.step2-footer-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding-top: 6px;
-  flex-wrap: wrap;
-}
 
 .step2-unresolved-text {
   color: var(--text-secondary);
@@ -1846,10 +1916,10 @@ label {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 14px;
-  background: var(--bg-surface);
+  padding: 7px 14px;
+  background: var(--bg-subtle);
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
 }
 
 #resume-cta-btn {

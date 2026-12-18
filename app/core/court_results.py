@@ -1320,7 +1320,7 @@ def get_monthly_resume_summary(db, target_ym=None, *, today=None):
             blockers = (s2.get("handoff_validation") or {}).get("blockers") or []
             msg = str(blockers[0].get("message") or "").strip() if blockers and isinstance(blockers[0], dict) else "② 計画の条件を確認してください。"
             return "要見直し", msg, "② 計画を確認"
-        return "確定待ち", "② 計画の下書きが揃いました。「③に渡す内容を確定」で割り振りへ渡してください。", "② ③に渡す内容を確定"
+        return "確定待ち", "② 計画の下書きが揃いました。「③ 割り振りへ進む」で確定してください。", "② 計画を確認"
 
     statuses = {
         1: "done" if step1_done else "current",
@@ -1422,7 +1422,7 @@ def get_monthly_resume_summary(db, target_ym=None, *, today=None):
     else:
         current_step = 1
         badge = "確認中"
-        headline = "① 今月使う名義の期限確認と温存設定を進めてください。"
+        headline = "① 今月使える名義の期限・ペナルティ確認を進めてください。"
         cta_label = "① 名義確認を開く"
 
     statuses[current_step] = statuses.get(current_step) if statuses.get(current_step) in {"warning", "done", "skipped"} else "current"

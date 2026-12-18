@@ -755,20 +755,24 @@ def record_site_verification(
         last_check_error=error_detail,
     )
 
-    mc = db.upsert_monthly_check(
-        ym,
-        uid,
-        check_state=check_state,
-        reason=reason,
-        expiry_date=new_expiry,
-        expiry_state=expiry_state,
-        penalty_status=new_penalty,
-        penalty_state=penalty_state,
-        login_state=login_state,
-        error_detail=error_detail,
-        manual_excluded=int(manual_excluded),
-        checked_at=now,
-    )
+    plan_row = next((p for p in db.list_plans() if p.get("target_ym") == ym), None)
+    if plan_row and str(plan_row.get("month_closed_at") or "").strip():
+        mc = db.get_monthly_check(ym, uid)
+    else:
+        mc = db.upsert_monthly_check(
+            ym,
+            uid,
+            check_state=check_state,
+            reason=reason,
+            expiry_date=new_expiry,
+            expiry_state=expiry_state,
+            penalty_status=new_penalty,
+            penalty_state=penalty_state,
+            login_state=login_state,
+            error_detail=error_detail,
+            manual_excluded=int(manual_excluded),
+            checked_at=now,
+        )
     return {
         "monthly_check": mc,
         "queued_writebacks": queued_items,
@@ -1408,21 +1412,18 @@ def get_monthly_step1_state(db, target_ym=None, *, today=None):
             "label": "アカウント管理で名簿を確認",
             "hint": "この月に利用できる名義がありません。更新依頼や停止解除状況を確認してください。",
         }
-    elif not int(plan.get("step1_reserve_decided", 0) or 0):
-        stage = "decide_reserve"
-        stage_label = "全員確認済み・温存分を決定"
-        next_action = {
-            "action": "confirm_reserve",
-            "label": "夜の温存分を決定して次へ進む",
-            "hint": f"利用可能 {available_count}人・夕方 {evening_votes}票 / 夜温存 {night_reserved_votes}票",
-        }
     else:
         stage = "ready_for_step2"
         stage_label = "①完了・②へ進行可能"
+        reserve_note = (
+            f"（うち指定夜温存 {reserved_night_accounts}人・{night_reserved_votes}票）"
+            if night_reserved_votes > 0
+            else ""
+        )
         next_action = {
             "action": "go_step2",
             "label": "② コート・票数の決定へ進む",
-            "hint": f"夕方 {evening_votes}票 / 夜温存 {night_reserved_votes}票 で②へ進めます（名簿反映待ちが残っていても進行可能です）。",
+            "hint": f"利用可能 {available_count}人・今月の持ち票 {total_votes}票が確定しました{reserve_note}。②で夜に残る票を見ながら夕方の票数を決めます。",
         }
 
     month_closed_at = str(plan.get("month_closed_at") or "").strip()

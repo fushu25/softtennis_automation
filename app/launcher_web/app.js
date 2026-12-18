@@ -44,6 +44,7 @@ const state = {
   rosterFilter: 'all',
   rosterSelected: new Set(),
   renewalData: null,
+  renewalRequestedIds: [],
   writebackData: null,
   updateInfo: null,
   lastFocusedBeforeModal: null,
@@ -503,9 +504,9 @@ async function onToolFinished(payload) {
     await loadAccountWorkspaceSummary();
     if (isCurrentYm) await loadStep1();
     if (state.activeWorkspace === 'accounts') {
-      if (state.activeAccTab === 'roster') await loadRosterAccounts();
-      else if (state.activeAccTab === 'renewals') await loadRenewals();
-      else if (state.activeAccTab === 'writeback') await loadWritebackStatus();
+      await loadRosterAccounts();
+      await loadRenewals();
+      await loadWritebackStatus();
     }
     if (isCurrentYm) await loadPlanDetail();
   } else if (filename === 'tools/抽選申し込み.py') {
@@ -878,9 +879,9 @@ function renderStep1(data) {
 
   const availParts = [];
   if (c.available > 0) {
-    availParts.push('有効期限内・停止なし');
-    if (c.reserved_night_accounts > 0 || (data.plan && data.plan.step1_reserve_decided)) {
-      availParts.push(`夕方 ${Math.max(0, (c.available || 0) - (c.reserved_night_accounts || 0))}人（${c.evening_votes || 0}票）・夜に温存 ${c.reserved_night_accounts || 0}人（${c.night_reserved_votes || 0}票）`);
+    availParts.push(`有効期限内・停止なし（今月の持ち票 ${c.total_votes || 0}票）`);
+    if (c.reserved_night_accounts > 0) {
+      availParts.push(`指定夜温存 ${c.reserved_night_accounts}人（${c.night_reserved_votes || 0}票）`);
     }
   } else {
     availParts.push('なし');
@@ -936,15 +937,18 @@ function renderStep1(data) {
   const nextHint = qs('step1-next-hint');
   if (reserveLine) {
     if ((c.available || 0) > 0) {
-      const evPeople = Math.max(0, (c.available || 0) - (c.reserved_night_accounts || 0));
-      reserveLine.textContent = `夕方の対象: ${evPeople}人（${c.evening_votes || 0}票）／ 夜に温存: ${c.reserved_night_accounts || 0}人（${c.night_reserved_votes || 0}票）`;
+      const reserveNote =
+        (c.reserved_night_accounts || 0) > 0
+          ? `（うち指定夜温存 ${c.reserved_night_accounts}人・${c.night_reserved_votes || 0}票）`
+          : '';
+      reserveLine.textContent = `今月の持ち票: ${c.total_votes || 0}票（${c.available || 0}人 × 2票）${reserveNote}。夜に残す票数は ② で調整します。`;
     } else {
       reserveLine.textContent = '';
     }
   }
   if (nextHint) {
     if (data.stage === 'partial') {
-      nextHint.textContent = `残り ${c.pending_recheck || 0}人を確認すると②の本数が確定します。`;
+      nextHint.textContent = `残り ${c.pending_recheck || 0}人を確認すると ② の持ち票が確定します。`;
     } else if (data.stage === 'zero_available') {
       nextHint.textContent = '利用できる名義がありません。「名簿・更新依頼を確認」から確認してください。';
     } else if (data.stage === 'no_roster') {
@@ -955,22 +959,44 @@ function renderStep1(data) {
   }
 
   const primaryBtn = qs('step1-primary-btn');
+  const gotoStep2Btn = qs('step1-goto-step2-btn');
+  const footerStatus = qs('step1-footer-status');
+  const isStep1Ready = data.stage === 'ready_for_step2';
+
   if (primaryBtn && data.next_action) {
-    if (data.stage === 'no_roster') {
-      primaryBtn.textContent = '名簿を読み込む';
-      primaryBtn.dataset.step1Action = 'sync_roster';
-    } else if (data.stage === 'decide_reserve' || data.stage === 'ready_for_step2') {
-      primaryBtn.textContent = '② コート・票数の決定へ';
-      primaryBtn.dataset.step1Action = data.stage === 'decide_reserve' ? 'confirm_reserve' : 'go_step2';
-    } else if (data.stage === 'partial') {
-      primaryBtn.textContent = `残り ${c.pending_recheck || 0}人を確認`;
-      primaryBtn.dataset.step1Action = 'verify_remaining';
-    } else if (data.stage === 'zero_available') {
-      primaryBtn.textContent = '名簿・更新依頼を確認';
-      primaryBtn.dataset.step1Action = 'open_renewals';
+    if (isStep1Ready) {
+      primaryBtn.classList.add('hidden');
+      primaryBtn.dataset.step1Action = 'go_step2';
     } else {
-      primaryBtn.textContent = data.next_action.label || '全員の状況を確認';
-      primaryBtn.dataset.step1Action = data.next_action.action || 'verify_all';
+      primaryBtn.classList.remove('hidden');
+      if (data.stage === 'no_roster') {
+        primaryBtn.textContent = '名簿を読み込む';
+        primaryBtn.dataset.step1Action = 'sync_roster';
+      } else if (data.stage === 'partial') {
+        primaryBtn.textContent = `残り ${c.pending_recheck || 0}人を確認`;
+        primaryBtn.dataset.step1Action = 'verify_remaining';
+      } else if (data.stage === 'zero_available') {
+        primaryBtn.textContent = '名簿・更新依頼を確認';
+        primaryBtn.dataset.step1Action = 'open_renewals';
+      } else {
+        primaryBtn.textContent = data.next_action.label || '全員の状況を確認';
+        primaryBtn.dataset.step1Action = data.next_action.action || 'verify_all';
+      }
+    }
+  }
+  if (gotoStep2Btn) {
+    gotoStep2Btn.disabled = !isStep1Ready;
+    setButtonPrimary(gotoStep2Btn, isStep1Ready);
+  }
+  if (footerStatus) {
+    if (isStep1Ready) {
+      footerStatus.textContent = `全員確認済み・今月の持ち票 ${c.total_votes || 0}票（${c.available || 0}人 × 2票）`;
+    } else if (data.stage === 'no_roster') {
+      footerStatus.textContent = 'まず固定名簿を読み込んでください';
+    } else if (data.stage === 'zero_available') {
+      footerStatus.textContent = '利用可能な名義が0人のため、名簿・更新依頼を確認してください';
+    } else {
+      footerStatus.textContent = `残り ${c.pending_recheck || 0}人を確認すると ② へ進めます`;
     }
   }
 
@@ -1011,7 +1037,7 @@ function renderStep1Rows() {
       (data.rows || []).length === 0
         ? '名簿がありません。「アカウント管理で名簿を読み込む」から固定名簿を取り込んでください。'
         : '条件に一致するアカウントがありません。';
-    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--text-secondary);padding:24px;">${emptyMsg}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--text-secondary);padding:24px;">${emptyMsg}</td></tr>`;
     updateStep1SelectedUi();
     return;
   }
@@ -1044,13 +1070,20 @@ function renderStep1Rows() {
           : '未確認';
       const manualExcl = Boolean(r.manual_excluded);
 
+      const reserveBadge = r.reserve_for_night
+        ? ' <span class="ds-badge ds-badge-info" style="margin-left:4px;">夜温存指定</span>'
+        : '';
+      const unreserveBtn = r.reserve_for_night
+        ? '<button type="button" class="btn btn-quiet btn-sm step1-unreserve-btn">温存解除</button>'
+        : '';
+
       return `<tr data-user-id="${escapeHtml(r.user_id)}" class="${checked ? 'is-selected-row' : ''}">
         <td><input type="checkbox" class="step1-row-check" ${checked} aria-label="${escapeHtml(r.owner_name || r.user_id)} を選択" /></td>
         <td>
           <div class="cell-primary">${escapeHtml(r.owner_name || '(名義未設定)')}</div>
           <div class="cell-subline cell-mono">${escapeHtml(r.user_id)}${r.referrer ? ` ／ ${escapeHtml(r.referrer)}` : ''}</div>
         </td>
-        <td>${stateBadge(r.check_state)}</td>
+        <td>${stateBadge(r.check_state)}${reserveBadge}</td>
         <td>
           <div class="cell-num">${escapeHtml(formatDateSlash(expText))} ${expSub ? `<span class="muted-text step1-days-sub">${escapeHtml(expSub)}</span>` : ''}</div>
           ${penLine}
@@ -1060,15 +1093,10 @@ function renderStep1Rows() {
           <div class="cell-subline cell-num">${escapeHtml(checkedTime)}</div>
         </td>
         <td>
-          <label class="row-left">
-            <input type="checkbox" class="step1-reserve-check" ${r.reserve_for_night ? 'checked' : ''} ${r.check_state !== 'available' ? 'disabled title="利用可能な名義のみ夜温存を設定できます"' : ''} />
-            <span>温存</span>
-          </label>
-        </td>
-        <td>
           <div class="toolbar-actions">
             <button type="button" class="btn btn-ghost btn-sm step1-recheck-btn">再確認</button>
             <button type="button" class="btn btn-ghost btn-sm step1-excl-btn">${manualExcl ? '復帰' : '手動除外'}</button>
+            ${unreserveBtn}
           </div>
         </td>
       </tr>`;
@@ -1084,14 +1112,15 @@ function renderStep1Rows() {
       tr.classList.toggle('is-selected-row', e.target.checked);
       updateStep1SelectedUi();
     });
-    tr.querySelector('.step1-reserve-check').addEventListener('change', async (e) => {
-      const savedScrollY = window.scrollY;
-      await window.pywebview.api.update_monthly_step1_account(state.targetYm, uid, {
-        reserve_for_night: e.target.checked,
+    const unresBtn = tr.querySelector('.step1-unreserve-btn');
+    if (unresBtn) {
+      unresBtn.addEventListener('click', async () => {
+        await window.pywebview.api.update_monthly_step1_account(state.targetYm, uid, {
+          reserve_for_night: false,
+        });
+        await loadStep1();
       });
-      await loadStep1();
-      window.scrollTo({ top: savedScrollY, behavior: 'auto' });
-    });
+    }
     tr.querySelector('.step1-recheck-btn').addEventListener('click', () => {
       startLimitVerification([uid], '');
     });
@@ -1162,6 +1191,17 @@ function renderAccountWorkspaceSummary(summary) {
   if (wbBadge) {
     wbBadge.textContent = String(wbUnres);
     wbBadge.classList.toggle('hidden', wbUnres === 0);
+  }
+
+  const inRosterCount = Number(summary.in_roster_count || 0);
+  const verifyAllBtn = qs('roster-verify-all-btn');
+  const rosterSyncBtn = qs('roster-sync-btn');
+  if (verifyAllBtn) {
+    verifyAllBtn.disabled = inRosterCount === 0;
+    setButtonPrimary(verifyAllBtn, inRosterCount > 0);
+  }
+  if (rosterSyncBtn) {
+    setButtonPrimary(rosterSyncBtn, inRosterCount === 0);
   }
 }
 
@@ -1345,6 +1385,21 @@ function renderRenewals(data) {
   if (unreqBadge) unreqBadge.textContent = `未依頼 ${c.unrequested || 0}人`;
   if (reqBadge) reqBadge.textContent = `依頼済み ${c.requested || 0}人`;
 
+  const requestedIds = Array.from(
+    new Set(
+      (data.groups || [])
+        .flatMap((g) => g.members || [])
+        .filter((m) => m.request_status === 'requested' && m.user_id)
+        .map((m) => m.user_id)
+    )
+  );
+  state.renewalRequestedIds = requestedIds;
+  const batchRecheckBtn = qs('renewals-recheck-requested-btn');
+  if (batchRecheckBtn) {
+    batchRecheckBtn.classList.toggle('hidden', requestedIds.length === 0);
+    batchRecheckBtn.textContent = `依頼済みをまとめて確認（${requestedIds.length}人）`;
+  }
+
   const container = qs('renewal-groups-container');
   if (container) {
     const groups = data.groups || [];
@@ -1386,7 +1441,7 @@ function renderRenewals(data) {
                       <button type="button" class="link-inline ren-detail-btn" style="margin-left:4px;">詳細</button>
                     </div>`
                   : `<div class="toolbar-actions">
-                      <button type="button" class="btn btn-primary btn-sm ren-mark-btn">依頼済みにする</button>
+                      <button type="button" class="btn btn-ghost btn-sm ren-mark-btn">依頼済みにする</button>
                       <button type="button" class="link-inline ren-detail-btn" style="margin-left:4px;">詳細</button>
                     </div>`;
 
@@ -1635,11 +1690,19 @@ function renderStep2(data) {
   const plan = data.plan || {};
   const monthClosed = Boolean(data.month_closed || (plan && plan.month_closed_at));
 
+  const totalAvailVotes = sum.total_available_votes !== undefined ? sum.total_available_votes : ((s1.available_accounts || 0) * 2);
+  const plannedVotes = sum.planned_evening_votes || 0;
+  const nightRemainVotes =
+    sum.night_remaining_votes !== undefined
+      ? sum.night_remaining_votes
+      : Math.max(0, totalAvailVotes - plannedVotes);
+
   // Subline
   const subEl = qs('step2-subtitle');
   if (subEl) {
     const provText = s1.is_provisional ? '（暫定）' : '';
-    subEl.innerHTML = `${escapeHtml(formatYmLabel(data.target_ym))} 利用分${provText}　／　夕方 <strong class="tabular-nums">${s1.evening_accounts || 0}人</strong>・夜に温存 <strong class="tabular-nums">${s1.reserved_night_accounts || 0}人</strong>　<button type="button" id="step2-goto-step1-btn" class="link-inline">①で温存を変更</button>`;
+    const gotoHtml = s1.is_provisional ? '　<button type="button" id="step2-goto-step1-btn" class="link-inline">① 名義確認へ</button>' : '';
+    subEl.innerHTML = `${escapeHtml(formatYmLabel(data.target_ym))} 利用分${provText}　／　利用可能 <strong class="tabular-nums">${s1.available_accounts || 0}人</strong>（今月の持ち票 <strong class="tabular-nums">${totalAvailVotes}票</strong>）${gotoHtml}`;
     const gotoBtn = qs('step2-goto-step1-btn');
     if (gotoBtn) gotoBtn.addEventListener('click', () => switchTab('step1'));
   }
@@ -1647,10 +1710,11 @@ function renderStep2(data) {
   // Summary strip
   const metricsEl = qs('step2-summary-metrics');
   if (metricsEl) {
+    const reserveNote = (sum.night_reserved_votes || 0) > 0 ? ` <span class="muted-text">(うち指定温存 ${sum.night_reserved_votes}票)</span>` : '';
     metricsEl.innerHTML = `
-      <span>夕方の上限 <strong class="tabular-nums">${sum.evening_capacity || 0}票</strong></span>
-      <span>計画済み <strong class="tabular-nums">${sum.planned_evening_votes || 0}票</strong></span>
-      <span>夜に温存 <strong class="tabular-nums">${sum.night_reserved_votes || 0}票</strong></span>
+      <span>今月の持ち票 <strong class="tabular-nums">${totalAvailVotes}票</strong> <span class="muted-text">(${s1.available_accounts || 0}人)</span></span>
+      <span>夕方計画 <strong class="tabular-nums">${plannedVotes}票</strong></span>
+      <span class="step2-budget-night">夜に残る票 <strong class="tabular-nums">${(sum.month_deficit || 0) > 0 ? 0 : nightRemainVotes}票</strong>${reserveNote}</span>
     `;
   }
   const step1ZeroPending = Boolean(
@@ -1663,10 +1727,10 @@ function renderStep2(data) {
       remBadge.textContent = '①確認待ち（暫定）';
     } else if ((sum.month_deficit || 0) > 0) {
       remBadge.className = 'ds-badge ds-badge-danger';
-      remBadge.textContent = `${sum.month_deficit}票不足`;
+      remBadge.textContent = `${sum.month_deficit}票超過`;
     } else {
       remBadge.className = 'ds-badge ds-badge-ok';
-      remBadge.textContent = `残り ${sum.month_remaining || 0}票`;
+      remBadge.textContent = `夜に残る票 ${nightRemainVotes}票`;
     }
   }
 
@@ -1722,7 +1786,7 @@ function renderStep2(data) {
     if (val.step1_changed_since_handoff) {
       boxes.push(`
         <div class="ds-callout ds-callout-warn">
-          <div class="callout-body"><span>前回の③への引き継ぎ後、①の利用可能者または夜の温存対象が変更されました。計画票数と「③に渡す内容を確認」を再確認してください。</span></div>
+          <div class="callout-body"><span>前回の③への引き継ぎ後、①の利用可能者が変更されました。計画票数と「③ 割り振りへ進む」を再確認してください。</span></div>
         </div>`);
     }
     const impacts = val.locked_impacts || [];
@@ -1756,7 +1820,7 @@ function renderStep2(data) {
     }
   }
 
-  ['day-add-wed-fri-btn', 'step2-toggle-add-btn', 'plan-apply-rec-btn', 'step2-handoff-btn', 'step2-handoff-footer-btn', 'plan-save-settings-btn', 'plan-fetch-counts-btn'].forEach((id) => {
+  ['day-add-wed-fri-btn', 'step2-toggle-add-btn', 'plan-apply-rec-btn', 'step2-handoff-footer-btn', 'plan-save-settings-btn', 'plan-fetch-counts-btn'].forEach((id) => {
     if (qs(id)) qs(id).disabled = monthClosed;
   });
 
@@ -1813,13 +1877,12 @@ function renderStep2(data) {
   setButtonPrimary(qs('day-add-wed-fri-btn'), step2Primary === 'bulk_add');
   setButtonPrimary(qs('plan-fetch-counts-btn'), step2Primary === 'fetch');
   setButtonPrimary(qs('plan-apply-rec-btn'), step2Primary === 'apply_rec');
-  setButtonPrimary(qs('step2-handoff-btn'), step2Primary === 'handoff');
   setButtonPrimary(qs('step2-handoff-footer-btn'), step2Primary === 'handoff');
   if (eventsContainer) {
     if (!events.length) {
       eventsContainer.innerHTML = `
         <div class="ledger-card card-pad" style="text-align:center;color:var(--text-secondary);">
-          練習日がまだありません。上の「水・金を一括追加」または「+ 他の練習日を追加」から登録してください。
+          練習日がまだありません。上の「1. 日程（水・金を一括追加 / + 日程を追加）」から登録してください。
         </div>`;
     } else {
       const parks = data.parks || [];
@@ -2045,7 +2108,7 @@ function renderStep2(data) {
   const footerBar = qs('step2-footer-bar');
   const footerHandoffBtn = qs('step2-handoff-footer-btn');
   if (footerBar) footerBar.classList.toggle('hidden', events.length === 0);
-  if (footerHandoffBtn) footerHandoffBtn.classList.toggle('hidden', events.length < 3);
+  if (footerHandoffBtn) footerHandoffBtn.classList.toggle('hidden', events.length === 0);
 
   const unresBtn = qs('step2-unresolved-btn');
   if (unresBtn) {
@@ -2058,7 +2121,7 @@ function renderStep2(data) {
     } else if (!events.length) {
       unresBtn.textContent = '予定がまだありません';
     } else if (val.can_handoff) {
-      unresBtn.textContent = `全 ${sum.positive_slot_count || 0}枠の準備が整っています`;
+      unresBtn.textContent = `全 ${sum.positive_slot_count || 0}枠の準備完了 ／ 夜に残る票 ${nightRemainVotes}票`;
     } else {
       unresBtn.textContent = val.blockers && val.blockers.length ? val.blockers[0].message : '';
     }
@@ -2218,11 +2281,17 @@ function openHandoffModal() {
     })
     .join('');
 
+  const totalModalVotes = sum.total_available_votes !== undefined ? sum.total_available_votes : ((s1.available_accounts || 0) * 2);
+  const nightRemModal =
+    sum.night_remaining_votes !== undefined
+      ? sum.night_remaining_votes
+      : Math.max(0, totalModalVotes - (sum.planned_evening_votes || 0));
+
   let html = `
     <div class="detail-kv-list">
       <div class="detail-k">対象利用月</div><div class="detail-v">${escapeHtml(formatYmLabel(data.target_ym))}</div>
-      <div class="detail-k">夕方の対象人数</div><div class="detail-v">${s1.evening_accounts || 0}人（上限 ${sum.evening_capacity || 0}票）／ 夜温存 ${s1.reserved_night_accounts || 0}人</div>
-      <div class="detail-k">合計計画票数</div><div class="detail-v"><strong>${sum.planned_evening_votes || 0}票</strong>（残り ${sum.month_remaining || 0}票）</div>
+      <div class="detail-k">今月の持ち票</div><div class="detail-v">${s1.available_accounts || 0}人（合計 ${totalModalVotes}票）</div>
+      <div class="detail-k">夕方計画 / 夜残票</div><div class="detail-v"><strong>夕方 ${sum.planned_evening_votes || 0}票</strong> ／ 夜に残る票 <strong>${nightRemModal}票</strong></div>
     </div>
   `;
 
@@ -2353,7 +2422,10 @@ function syncResumeBannerCta() {
     state.activeWorkspace === 'monthly' &&
     (state.activeTab === targetTab || (Boolean(state.resumeSummary.month_closed) && state.activeTab === 'step11'));
   if (banner) banner.classList.toggle('hidden', alreadyOnTarget);
-  if (ctaBtn) ctaBtn.classList.toggle('hidden', alreadyOnTarget);
+  if (ctaBtn) {
+    ctaBtn.classList.toggle('hidden', alreadyOnTarget);
+    setButtonPrimary(ctaBtn, false);
+  }
 }
 
 function renderMonthlyResumeSummary(summary) {
@@ -2539,9 +2611,10 @@ function renderStep3(data) {
   );
   const sub = qs('step3-subtitle');
   if (sub) {
+    const unusedPeople = data.unused_people_count || 0;
     sub.textContent = step1ZeroPending
       ? `${formatYmLabel(data.target_ym)} ／ 目標 ${data.demand_total || 0} 票・割当 ${data.assigned_total || 0} 票（①確認待ち・暫定）`
-      : `${formatYmLabel(data.target_ym)} ／ 目標 ${data.demand_total || 0} 票・割当 ${data.assigned_total || 0} 票・使用人数 ${data.assigned_people_count || 0} 人（未使用 ${data.unused_people_count || 0} 人）`;
+      : `${formatYmLabel(data.target_ym)} ／ 目標 ${data.demand_total || 0} 票・割当 ${data.assigned_total || 0} 票・使用 ${data.assigned_people_count || 0} 人（未使用 ${unusedPeople} 人・夜調整に ${unusedPeople * 2} 票利用可）`;
   }
   if (qs('step3-total-votes')) qs('step3-total-votes').textContent = String(data.assigned_total || 0);
 
@@ -2685,6 +2758,19 @@ function renderStep3(data) {
   if (qs('step3-commit-btn')) {
     qs('step3-commit-btn').disabled = monthClosed || !hv.can_handoff;
     setButtonPrimary(qs('step3-commit-btn'), !monthClosed && Boolean(hv.can_handoff));
+  }
+  const s3FooterStatus = qs('step3-footer-status');
+  if (s3FooterStatus) {
+    if (monthClosed) {
+      s3FooterStatus.textContent = 'この月は月締め完了済みです';
+    } else if (rg.needs_recalc_action) {
+      s3FooterStatus.textContent = '計画または名簿が更新されたため、「再計算プレビュー」で変更を確認してください';
+    } else if (hv.can_handoff) {
+      const unusedPeople = data.unused_people_count || 0;
+      s3FooterStatus.textContent = `割当 ${data.assigned_total || 0} 票（未使用 ${unusedPeople} 人・夜調整に ${unusedPeople * 2} 票利用可）`;
+    } else {
+      s3FooterStatus.textContent = (hv.blockers && hv.blockers[0]) || '割り振り内容を確認してください';
+    }
   }
 
   qsa('#step3-view-tabs [data-step3-view]').forEach((b) => {
@@ -2856,6 +2942,18 @@ function renderStep4(data) {
     goto5Btn.disabled = !(data.can_go_step5 || isSending);
     setButtonPrimary(goto5Btn, Boolean(isSending || (data.can_go_step5 && !hasSendable)));
   }
+  const s4FooterStatus = qs('step4-footer-status');
+  if (s4FooterStatus) {
+    if ((s.total_ops || 0) === 0) {
+      s4FooterStatus.textContent = 'まず ③ で割り振りを確定してください';
+    } else if (isSending) {
+      s4FooterStatus.textContent = `送信中（確認中）の枠が ${s.sending_count || 0}票 あります。「⑤ 申込照合へ進む」で確認できます`;
+    } else if (hasSendable) {
+      s4FooterStatus.textContent = `残り ${s.sendable_count || 0}票 を送信できます`;
+    } else {
+      s4FooterStatus.textContent = `送信済み・一致 ${s.sent_or_done_count || 0} / ${s.total_ops || 0}票（⑤で照合できます）`;
+    }
+  }
 
   const tbody = qs('step4-ops-tbody');
   if (!tbody) return;
@@ -2979,6 +3077,17 @@ function renderStep5(data) {
   if (qs('step5-goto-step6-btn')) {
     qs('step5-goto-step6-btn').disabled = !canStep6 && (s.total_planned || 0) > 0;
   }
+  const s5FooterStatus = qs('step5-footer-status');
+  if (s5FooterStatus) {
+    const unresolved = (s.missing_count || 0) + (s.unverified_count || 0) + (s.fetch_failed_count || 0);
+    if ((s.total_planned || 0) === 0) {
+      s5FooterStatus.textContent = '照合対象の枠がありません';
+    } else if (canStep6) {
+      s5FooterStatus.textContent = `サイト一致 ${s.matched_count || 0} / ${s.total_planned || 0}票（⑥ 23時の再調整へ進めます）`;
+    } else {
+      s5FooterStatus.textContent = `未一致・未確認が ${unresolved}件 あります（「申込状況を取得して照合」を実行してください）`;
+    }
+  }
   renderKpiStrip('step5-summary-strip', [
     { label: '計画数', value: `${s.total_planned || 0} 票` },
     { label: 'サイト一致', value: `${s.matched_count || 0} 票` },
@@ -3062,7 +3171,7 @@ function renderStep5(data) {
           <td>${escapeHtml(ex.sport || 'テニス')}</td>
           <td>
             <div class="toolbar-actions">
-              <button type="button" class="btn btn-primary btn-sm s5-adopt-btn">この月に編入</button>
+              <button type="button" class="btn btn-ghost btn-sm s5-adopt-btn">この月に編入</button>
               <button type="button" class="btn btn-ghost btn-sm s5-ignore-btn">対象外にする</button>
             </div>
           </td>
@@ -3119,6 +3228,26 @@ function renderStep6(data) {
   setButtonPrimary(qs('step6-approve-btn'), !monthClosed && !needsNightCounts && hasProposals);
   setButtonPrimary(qs('step6-keep-btn'), !monthClosed && !needsNightCounts && !hasProposals);
 
+  const totalNightRemCap = (data.account_pool || [])
+    .filter((a) => a.usable)
+    .reduce((acc, a) => acc + Number(a.remaining_capacity || 0), 0);
+  renderKpiStrip('step6-summary-strip', [
+    { label: '夕方確定', value: `${(data.confirmed_evening || []).length} 票` },
+    { label: '夜に使える残枠', value: `${totalNightRemCap} 票` },
+    { label: '変更提案', value: `${(data.proposals || []).length} 件` },
+  ]);
+  const s6FooterStatus = qs('step6-footer-status');
+  if (s6FooterStatus) {
+    if (monthClosed) {
+      s6FooterStatus.textContent = 'この対象月は月締め完了済みです';
+    } else if (needsNightCounts) {
+      s6FooterStatus.textContent = 'まず「1. 夜の申込数を取得」で夜の混み具合を確認してください';
+    } else if (hasProposals) {
+      s6FooterStatus.textContent = `${data.proposals.length}件の変更提案があります（「変更を確定して⑦へ」で反映）`;
+    } else {
+      s6FooterStatus.textContent = '変更提案はありません（このまま「変更なしで⑦へ」で確定できます）';
+    }
+  }
   const warnEl = qs('step6-warnings');
   if (warnEl) {
     const itemsHtml = [];
@@ -3327,6 +3456,22 @@ function renderStep7(data) {
   if (qs('step7-goto-step8-btn')) {
     setButtonPrimary(qs('step7-goto-step8-btn'), canStep8 && !hasUnsent && !hasSending);
   }
+  const s7ActionBar = qs('step7-action-bar');
+  if (s7ActionBar) {
+    s7ActionBar.classList.toggle('hidden', Boolean(data.skipped_entire_step7));
+  }
+  const s7FooterStatus = qs('step7-footer-status');
+  if (s7FooterStatus) {
+    if (data.skipped_entire_step7) {
+      s7FooterStatus.textContent = '⑥で「変更なし」確定済みのため、⑦はスキップして⑧へ進めます';
+    } else if (canStep8) {
+      s7FooterStatus.textContent = `反映済み ${b.reflected || 0}件（⑧ 当落結果の確認へ進めます）`;
+    } else if (hasUnsent) {
+      s7FooterStatus.textContent = `未送信の夜操作が ${b.unsent || 0}件 あります（「1. 夜追加を実行」）`;
+    } else {
+      s7FooterStatus.textContent = '「2. 申込状況を取得して照合」でサイト反映を確認してください';
+    }
+  }
   renderKpiStrip('step7-summary-strip', [
     { label: '未送信', value: `${b.unsent || 0} 件` },
     { label: '手作業対応', value: `${b.manual || 0} 件` },
@@ -3423,7 +3568,20 @@ function renderStep8(data) {
   setButtonPrimary(qs('step8-reconcile-btn'), false);
   setButtonPrimary(qs('step8-next-btn'), canStep9);
   if (qs('step8-next-btn')) {
-    qs('step8-next-btn').disabled = !canStep9 && (s.won_count || 0) === 0;
+    const nextBtn = qs('step8-next-btn');
+    nextBtn.disabled = !canStep9 && !s.all_lost && (s.won_count || 0) === 0;
+    nextBtn.textContent = s.all_lost ? '⑪ 予約照合・月次締めへ進む →' : '⑨ 確保枠の選択へ進む →';
+    setButtonPrimary(nextBtn, canStep9 || Boolean(s.all_lost && (s.unconfirmed_count || 0) === 0));
+  }
+  const s8FooterStatus = qs('step8-footer-status');
+  if (s8FooterStatus) {
+    if ((s.total_checked || 0) === 0) {
+      s8FooterStatus.textContent = 'まず「当落結果を取得して照合」を実行してください';
+    } else if (s.all_lost) {
+      s8FooterStatus.textContent = '全件落選が確認されました（⑪ 完了記録へ進めます）';
+    } else {
+      s8FooterStatus.textContent = `当選 ${s.won_count || 0}件 / 落選 ${s.lose_count || 0}件 / 未確認 ${s.unconfirmed_count || 0}件`;
+    }
   }
   renderKpiStrip('step8-summary-strip', [
     { label: '確認対象', value: `${s.total_checked || 0} 件` },
@@ -3517,7 +3675,20 @@ function renderStep9(data) {
     skipAllBtn.disabled = unprotectedCount === 0;
   }
   const canStep10 = Boolean(data.can_proceed_to_step10) && (s.pending_count || 0) === 0;
-  setButtonPrimary(qs('step9-goto-step10-btn'), canStep10 || Boolean(data.can_proceed_to_step10));
+  setButtonPrimary(qs('step9-goto-step10-btn'), canStep10);
+  if (qs('step9-goto-step10-btn')) {
+    qs('step9-goto-step10-btn').disabled = !data.can_proceed_to_step10;
+  }
+  const s9FooterStatus = qs('step9-footer-status');
+  if (s9FooterStatus) {
+    if ((s.won_count || 0) === 0) {
+      s9FooterStatus.textContent = '当選枠はありません';
+    } else if (canStep10) {
+      s9FooterStatus.textContent = `確保 ${s.selected_count || 0}件・見送り ${s.skipped_count || 0}件（⑩ 当選確定へ進めます）`;
+    } else {
+      s9FooterStatus.textContent = `未選択が ${s.pending_count || 0}件 あります（「確保する / 見送る」を選んでください）`;
+    }
+  }
   renderKpiStrip('step9-summary-strip', [
     { label: '当選合計', value: `${s.won_count || 0} 件` },
     { label: '確保する', value: `${s.selected_count || 0} 件` },
@@ -3554,7 +3725,7 @@ function renderStep9(data) {
               <span class="cell-subline cell-mono">${escapeHtml(w.user_id)}</span>${protBadge}
             </div>
             <div class="toolbar-actions">
-              <button type="button" class="btn ${w.selection_status === 'confirm' ? 'btn-primary' : 'btn-ghost'} btn-sm s9-pick-btn" data-dec="confirm" aria-pressed="${w.selection_status === 'confirm'}">確保する</button>
+              <button type="button" class="btn ${w.selection_status === 'confirm' ? 'is-picked-confirm' : 'btn-ghost'} btn-sm s9-pick-btn" data-dec="confirm" aria-pressed="${w.selection_status === 'confirm'}">確保する</button>
               <button type="button" class="btn ${w.selection_status === 'skip' ? 'btn-danger' : 'btn-ghost'} btn-sm s9-pick-btn" data-dec="skip" aria-pressed="${w.selection_status === 'skip'}" ${protectedWin ? 'disabled title="確定または予約確認済みの枠は見送りに変更できません"' : ''}>見送る</button>
               <button type="button" class="btn ${w.selection_status === 'unselected' ? 'btn-active-neutral' : 'btn-ghost'} btn-sm s9-pick-btn" data-dec="unselected" aria-pressed="${w.selection_status === 'unselected'}" ${protectedWin ? 'disabled title="確定または予約確認済みの枠は未判断へ戻せません"' : ''}>未判断に戻す</button>
             </div>
@@ -3598,10 +3769,22 @@ function renderStep10(data) {
     sBanner.textContent = '安全モード: サイト上の確定ボタンは自動押下しません。手続き後に利用目的・予定人数を記録してください。';
   }
   const s = data.summary || {};
-  const canStep11 = Boolean(data.can_proceed_to_step11);
+  const hasPendingInput = (s.pending_input_count || 0) > 0;
+  const canStep11 = Boolean(data.can_proceed_to_step11) && !hasPendingInput;
+  setButtonPrimary(qs('step10-bulk-confirm-btn'), hasPendingInput);
   setButtonPrimary(qs('step10-goto-step11-btn'), canStep11);
   if (qs('step10-goto-step11-btn')) {
     qs('step10-goto-step11-btn').disabled = (s.total_selected || 0) > 0 && (s.confirmed_count || 0) === 0;
+  }
+  const s10FooterStatus = qs('step10-footer-status');
+  if (s10FooterStatus) {
+    if ((s.total_selected || 0) === 0) {
+      s10FooterStatus.textContent = '確保選択された枠はありません（⑪へ進めます）';
+    } else if (hasPendingInput) {
+      s10FooterStatus.textContent = `未完了が ${s.pending_input_count || 0}件 あります（利用目的・人数を入力して確定記録）`;
+    } else {
+      s10FooterStatus.textContent = `全 ${s.confirmed_count || 0}件の確定記録が完了しました`;
+    }
   }
   renderKpiStrip('step10-summary-strip', [
     { label: '確保選択枠', value: `${s.total_selected || 0} 件` },
@@ -3638,7 +3821,7 @@ function renderStep10(data) {
       const valResNo = draft ? draft.reservation_no : (it.reservation_no || f.reservation_no || '');
       const badgeCls = it.confirm_status === 'confirmed' ? 'ds-badge-ok' : it.confirm_status === 'captured' ? 'ds-badge-info' : 'ds-badge-neutral';
       const badgeTxt = it.confirm_status === 'confirmed' ? '確定記録済' : it.confirm_status === 'captured' ? '画面確認済' : '未記録';
-      const confirmBtnCls = it.confirm_status === 'confirmed' ? 'btn-ghost' : 'btn-primary';
+      const confirmBtnCls = 'btn-ghost';
       const confirmBtnTxt = it.confirm_status === 'confirmed' ? '更新' : '確定記録';
       return `<tr data-outcome-uid="${escapeHtml(it.outcome_uid)}">
         <td>${escapeHtml(it.owner_name || it.user_id)}${it.multi_win_same_user ? '<span class="multi-win-note">同人複数当選</span>' : ''}<div class="cell-subline cell-mono">${escapeHtml(it.user_id)}</div></td>
@@ -3705,8 +3888,14 @@ function renderStep11(data) {
     !data.month_closed &&
     (s.total_verified_courts || 0) === 0 &&
     (s.pending_reflection_count || 0) > 0;
-  setButtonPrimary(qs('step11-run-reserve-btn'), needsReserveFetch);
-  setButtonPrimary(qs('step11-reconcile-btn'), false);
+  if (qs('step11-run-reserve-btn')) {
+    qs('step11-run-reserve-btn').disabled = Boolean(data.month_closed);
+    setButtonPrimary(qs('step11-run-reserve-btn'), needsReserveFetch);
+  }
+  if (qs('step11-reconcile-btn')) {
+    qs('step11-reconcile-btn').disabled = Boolean(data.month_closed);
+    setButtonPrimary(qs('step11-reconcile-btn'), false);
+  }
   renderKpiStrip('step11-summary-strip', [
     { label: '希望計', value: `${s.total_desired_courts || 0} 面` },
     { label: '予約確認済', value: `${s.total_verified_courts || 0} 面` },
@@ -3763,7 +3952,7 @@ function renderStep11(data) {
     } else {
       closeBtn.disabled = false;
       closeBtn.textContent = '今月を締める';
-      setButtonPrimary(closeBtn, true);
+      setButtonPrimary(closeBtn, !needsReserveFetch);
     }
   }
 
@@ -4297,16 +4486,16 @@ qs('step1-primary-btn').addEventListener('click', async () => {
     switchWorkspace('accounts', { fromMonthly: true, accTab: 'renewals' });
   } else if (action === 'verify_all' || action === 'verify_remaining') {
     await startLimitVerification([], 'monthly_step1');
-  } else if (action === 'confirm_reserve') {
-    const res = await window.pywebview.api.confirm_step1_reserve_decision(state.targetYm, true);
-    if (res && res.ok) {
-      renderStep1(res);
-      switchTab('plan');
-    }
   } else if (action === 'go_step2') {
     switchTab('plan');
   }
 });
+
+if (qs('step1-goto-step2-btn')) {
+  qs('step1-goto-step2-btn').addEventListener('click', () => {
+    switchTab('plan');
+  });
+}
 
 qs('step1-toggle-list-btn').addEventListener('click', () => {
   const card = qs('step1-members-card');
@@ -4438,6 +4627,19 @@ qs('roster-sync-btn').addEventListener('click', async () => {
   ];
   await showAlert('名簿読み込み完了', lines.join('\n'));
 });
+
+if (qs('roster-verify-all-btn')) {
+  qs('roster-verify-all-btn').addEventListener('click', () => {
+    startLimitVerification([], 'all_roster');
+  });
+}
+
+if (qs('renewals-recheck-requested-btn')) {
+  qs('renewals-recheck-requested-btn').addEventListener('click', () => {
+    const ids = state.renewalRequestedIds || [];
+    if (ids.length) startLimitVerification(ids, '');
+  });
+}
 
 qs('roster-search-input').addEventListener('input', () => renderRosterAccounts());
 qs('roster-filter-select').addEventListener('change', (e) => {
@@ -4589,14 +4791,16 @@ qs('plan-apply-rec-btn').addEventListener('click', async () => {
 });
 
 qs('step2-unresolved-btn').addEventListener('click', () => {
-  const firstUnfilled = qs('step2-events-container').querySelector('input.step2-vote-input');
-  if (firstUnfilled) {
-    firstUnfilled.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    firstUnfilled.focus();
+  const container = qs('step2-events-container');
+  if (!container) return;
+  const blankVote = Array.from(container.querySelectorAll('input.step2-vote-input')).find((inp) => inp.value === '');
+  const targetEl = blankVote || container.querySelector('.park-choice-btn:not(.is-selected)') || container.querySelector('input.step2-vote-input');
+  if (targetEl) {
+    targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    targetEl.focus();
   }
 });
 
-qs('step2-handoff-btn').addEventListener('click', () => openHandoffModal());
 if (qs('step2-handoff-footer-btn')) {
   qs('step2-handoff-footer-btn').addEventListener('click', () => openHandoffModal());
 }
@@ -4914,7 +5118,18 @@ bindClick('step8-reconcile-btn', async () => {
   if (res && res.state) renderStep8(res.state);
   await loadMonthlyResumeSummary();
 });
-bindClick('step8-next-btn', () => switchTab('step9'));
+bindClick('step8-next-btn', () => {
+  const allLost = Boolean(state.step8Data && state.step8Data.summary && state.step8Data.summary.all_lost);
+  switchTab(allLost ? 'step11' : 'step9');
+});
+
+document.addEventListener('click', (e) => {
+  const popBtn = e.target && e.target.closest ? e.target.closest('.more-actions-popover .btn') : null;
+  if (popBtn) {
+    const details = popBtn.closest('details.more-actions-menu');
+    if (details) details.open = false;
+  }
+});
 
 bindClick('step9-skip-all-btn', async () => {
   const ok = await showConfirm('すべて見送る', ['当月の未確定な当選枠をすべて見送りますか？']);

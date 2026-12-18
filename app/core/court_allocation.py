@@ -582,7 +582,7 @@ def get_step3_state(db, target_ym=None, *, auto_init=True, today=None):
     blocker_groups = []
     is_step1_zero_provisional = bool(step1["stage"] != "ready_for_step2" and len(evening_candidates) == 0)
     if step1["stage"] != "ready_for_step2":
-        msg = "① 有効アカウント確認で全員確認・夜の温存分決定が完了していません。"
+        msg = "① 今月の名義確認で全員の確認が完了していません。"
         blockers.append(msg)
         blocker_groups.append({
             "code": "step1_incomplete",

@@ -262,6 +262,12 @@ def resolve_run_context(
                     "message": "有効なアカウントが1件も登録されていません。「アカウント管理」から名簿を取り込んでください。",
                 }
 
+    resolved_target_uids = [str(u).strip() for u in (target_user_ids or []) if str(u).strip()]
+    resolved_limit_scope = str(limit_scope or "").strip()
+    resolved_fresh_fetch = bool(fresh_fetch)
+    if filename == "tools/アカウント期限確認.py" and (resolved_limit_scope == "all_roster" or resolved_target_uids):
+        resolved_fresh_fetch = True
+
     return {
         "ok": True,
         "workers": workers,
@@ -274,12 +280,12 @@ def resolve_run_context(
         "effective_progress_title": effective_progress_title,
         "counts_mode": counts_mode if is_counts_tool(filename) else "",
         "mode_label": mode_label,
-        "target_user_ids": [str(u).strip() for u in (target_user_ids or []) if str(u).strip()],
-        "limit_scope": str(limit_scope or "").strip(),
+        "target_user_ids": resolved_target_uids,
+        "limit_scope": resolved_limit_scope,
         "workflow_strict": bool(workflow_strict),
         "alloc_version": str(alloc_version or "").strip(),
         "execution_id": str(execution_id or "").strip(),
-        "fresh_fetch": bool(fresh_fetch),
+        "fresh_fetch": resolved_fresh_fetch,
         "workflow_step": str(workflow_step or "").strip(),
     }
 
@@ -444,6 +450,40 @@ def build_run_confirmation(name, settings, context, *, db=None):
         ]
         details_label = f"対象者と日時を表示（{user_count}人・{vote_count}票）"
         confirm_label = f"{vote_count}票を申し込む"
+
+    elif (
+        name == "アカウント期限確認"
+        and context.get("storage_mode", "sqlite") == "sqlite"
+        and db is not None
+    ):
+        ym = context.get("target_ym", "")
+        t_ids = list(context.get("target_user_ids") or [])
+        l_scope = str(context.get("limit_scope") or "").strip().lower()
+        if t_ids:
+            headline = f"対象: 指定した {len(t_ids)}人 の期限・ペナルティを確認"
+            confirm_label = f"{len(t_ids)}人を確認"
+        elif l_scope == "all_roster":
+            roster_cnt = len(db.list_accounts(in_roster_only=True))
+            headline = f"対象: 名簿全員（{roster_cnt}人）の期限・ペナルティを最新確認"
+            confirm_label = f"全員（{roster_cnt}人）を確認"
+        elif l_scope == "monthly_step1":
+            db.ensure_monthly_checks(ym)
+            pending_cnt = sum(
+                1
+                for c in db.list_monthly_checks(ym)
+                if c.get("check_state") in {"unverified", "needs_review"}
+                and not int(c.get("manual_excluded", 0) or 0)
+            )
+            headline = (
+                f"{_format_ym_jp(ym)} 対象: 未確認・要確認 {pending_cnt}人 を確認"
+                if pending_cnt > 0
+                else f"{_format_ym_jp(ym)} は全員確認済みです"
+            )
+            confirm_label = f"{pending_cnt}人を確認" if pending_cnt > 0 else "確認を実行"
+        else:
+            roster_cnt = len(db.list_accounts(in_roster_only=True))
+            headline = f"対象: 名簿 {roster_cnt}人 の期限・ペナルティを確認"
+        lines = [headline, *lines]
 
     return {
         "summary": lines,

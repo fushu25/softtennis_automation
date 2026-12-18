@@ -705,15 +705,11 @@ def get_step2_state(db, target_ym=None, *, today=None):
             blockers.append(
                 {
                     "type": "step1_incomplete",
-                    "message": f"①で未確認・要確認が {s1_counts['pending_recheck']}人 残っています（全員確認済み・温存決定後に③へ進めます）。",
+                    "message": f"①で未確認・要確認が {s1_counts['pending_recheck']}人 残っています（全員確認が完了すると③へ進めます）。",
                 }
             )
         elif s1_counts["available"] == 0:
             blockers.append({"type": "step1_zero", "message": "①で利用可能な名義が0人です。"})
-        else:
-            blockers.append(
-                {"type": "step1_reserve", "message": "①で「夜の温存分を決定して次へ進む」を確定してください。"}
-            )
 
     if not enriched_events:
         blockers.append({"type": "no_events", "message": "練習・試合の予定が登録されていません。"})
@@ -750,10 +746,15 @@ def get_step2_state(db, target_ym=None, *, today=None):
             }
         )
     if month_diff < 0:
+        cap_label = (
+            f"月の夕方上限（{evening_capacity}票）"
+            if night_reserved_capacity > 0
+            else f"今月の持ち票（{evening_capacity}票）"
+        )
         blockers.append(
             {
                 "type": "month_deficit",
-                "message": f"月の夕方上限（{evening_capacity}票）に対して {abs(month_diff)}票 不足しています。",
+                "message": f"{cap_label}に対して {abs(month_diff)}票 不足しています。",
             }
         )
     for conf in time_slot_conflicts:
@@ -818,9 +819,12 @@ def get_step2_state(db, target_ym=None, *, today=None):
         "calendar_dates": calendar_dates,
         "wed_fri_dates": wed_fri_dates,
         "summary": {
+            "available_accounts": s1_counts["available"],
+            "total_available_votes": int(s1_counts["total_votes"]),
             "evening_capacity": evening_capacity,
             "planned_evening_votes": planned_total,
             "night_reserved_votes": night_reserved_capacity,
+            "night_remaining_votes": max(0, int(s1_counts["total_votes"]) - planned_total) if month_diff >= 0 else 0,
             "month_remaining": month_diff,
             "month_deficit": abs(month_diff) if month_diff < 0 else 0,
             "evening_accounts": evening_accounts,

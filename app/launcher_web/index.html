@@ -127,7 +127,7 @@
             <div id="resume-meta" class="muted-text"></div>
           </div>
         </div>
-        <button id="resume-cta-btn" type="button" class="btn btn-primary btn-sm">開く</button>
+        <button id="resume-cta-btn" type="button" class="btn btn-ghost btn-sm">進行中の工程へ戻る</button>
       </div>
 
       <!-- STEP 1: ACCOUNT VERIFICATION -->
@@ -136,9 +136,6 @@
           <div>
             <h1 class="canvas-title">① 今月の名義確認</h1>
             <p class="canvas-sub" id="step1-subtitle">-- 年 -- 月 利用分</p>
-          </div>
-          <div class="toolbar-actions">
-            <button id="step1-primary-btn" type="button" class="btn btn-primary">全員の状況を確認</button>
           </div>
         </div>
 
@@ -174,7 +171,8 @@
               <p id="step1-next-hint" class="muted-text" style="margin: 2px 0 0;"></p>
             </div>
             <div class="toolbar-actions">
-              <button id="step1-toggle-list-btn" type="button" class="btn btn-ghost btn-sm">対象者一覧を開く</button>
+              <button id="step1-toggle-list-btn" type="button" class="btn btn-quiet btn-sm">対象者一覧を開く</button>
+              <button id="step1-primary-btn" type="button" class="btn btn-primary">全員の状況を確認</button>
             </div>
           </div>
         </div>
@@ -183,10 +181,10 @@
           <div class="ledger-card-header">
             <div>
               <div class="ledger-card-title">対象者一覧</div>
-              <div class="ledger-card-sub">利用可能者から夜に温存する人を選べます。</div>
+              <div class="ledger-card-sub">個別再確認や今月のみの手動除外を行う場合に利用します。</div>
             </div>
             <div class="toolbar-actions">
-              <button id="step1-sync-roster-btn" type="button" class="btn btn-ghost btn-sm">名簿を再読込</button>
+              <button id="step1-sync-roster-btn" type="button" class="btn btn-quiet btn-sm">名簿を再読込</button>
               <input id="step1-search-input" class="input input-md" type="text" placeholder="名前・会員番号・紹介者" aria-label="対象者を検索" />
               <div class="segmented" id="step1-filter-pills" role="group" aria-label="状態フィルタ">
                 <button type="button" class="seg-btn active" data-step1-filter="all">すべて</button>
@@ -214,12 +212,18 @@
                   <th>状態</th>
                   <th>有効期限・ペナルティ</th>
                   <th>今回の確認・理由</th>
-                  <th style="width: 96px;">夜の温存</th>
                   <th style="width: 170px;">操作</th>
                 </tr>
               </thead>
               <tbody id="step1-members-tbody"></tbody>
             </table>
+          </div>
+        </div>
+
+        <div id="step1-footer-bar" class="step-footer-flow">
+          <span id="step1-footer-status" class="muted-text">全員を確認すると②へ進めます</span>
+          <div class="toolbar-actions">
+            <button id="step1-goto-step2-btn" type="button" class="btn btn-ghost">② コート・票数の決定へ進む →</button>
           </div>
         </div>
       </section>
@@ -229,12 +233,43 @@
         <div class="canvas-header">
           <div>
             <h1 class="canvas-title">② コート・票数の決定</h1>
-            <p class="canvas-sub" id="step2-subtitle">-- 年 -- 月 利用分　／　夕方 0人・夜に温存 0人</p>
+            <p class="canvas-sub" id="step2-subtitle">-- 年 -- 月 利用分　／　利用可能 0人（今月の持ち票 0票）</p>
           </div>
           <div class="toolbar-actions">
-            <button id="plan-fetch-counts-btn" type="button" class="btn btn-ghost">申込数を取得</button>
-            <button id="step2-handoff-btn" type="button" class="btn btn-ghost">③に渡す内容を確認</button>
+            <button id="step2-toggle-fetch-btn" type="button" class="btn btn-quiet btn-sm">計算・取得設定</button>
           </div>
+        </div>
+
+        <!-- STICKY BUDGET STRIP -->
+        <div class="ledger-card summary-strip-card step2-budget-bar">
+          <div class="summary-strip-metrics" id="step2-summary-metrics">
+            <span>今月の持ち票 <strong class="tabular-nums">0票</strong></span>
+            <span>夕方計画 <strong class="tabular-nums">0票</strong></span>
+            <span>夜に残る票 <strong class="tabular-nums">0票</strong></span>
+          </div>
+          <span id="step2-remaining-badge" class="ds-badge ds-badge-ok">夜に残る票 0票</span>
+        </div>
+
+        <div id="step2-alerts-area" class="step2-alerts hidden"></div>
+
+        <!-- ORDERED 1-2-3 ACTION FLOW BAR -->
+        <div class="step2-flow-bar">
+          <div class="step2-flow-steps">
+            <div class="step2-flow-step">
+              <span class="step2-flow-num">1. 日程</span>
+              <button id="day-add-wed-fri-btn" type="button" class="btn btn-ghost btn-sm">水・金を一括追加</button>
+              <button id="step2-toggle-add-btn" type="button" class="btn btn-ghost btn-sm">+ 日程を追加</button>
+            </div>
+            <div class="step2-flow-step">
+              <span class="step2-flow-num">2. 申込数</span>
+              <button id="plan-fetch-counts-btn" type="button" class="btn btn-ghost btn-sm">申込数を取得</button>
+            </div>
+            <div class="step2-flow-step">
+              <span class="step2-flow-num">3. 票数</span>
+              <button id="plan-apply-rec-btn" type="button" class="btn btn-ghost btn-sm">未入力に推奨票を入れる</button>
+            </div>
+          </div>
+          <div id="step2-legend-text" class="muted-text step2-legend-subline">他団体票 → 推奨票　｜　各公園の設定面数で計算</div>
         </div>
 
         <!-- BULK ADD WED/FRI PANEL -->
@@ -342,35 +377,11 @@
           </div>
         </div>
 
-        <!-- SUMMARY STRIP -->
-        <div class="ledger-card summary-strip-card">
-          <div class="summary-strip-metrics" id="step2-summary-metrics">
-            <span>夕方の上限 <strong class="tabular-nums">0票</strong></span>
-            <span>計画済み <strong class="tabular-nums">0票</strong></span>
-            <span>夜に温存 <strong class="tabular-nums">0票</strong></span>
-          </div>
-          <span id="step2-remaining-badge" class="ds-badge ds-badge-ok">残り 0票</span>
-        </div>
-
-        <div id="step2-alerts-area" class="step2-alerts hidden"></div>
-
-        <!-- LEGEND + ACTION ROW -->
-        <div class="step2-action-bar">
-          <div class="step2-legend-row">
-            <div class="toolbar-actions">
-              <button id="day-add-wed-fri-btn" type="button" class="btn btn-ghost btn-sm">水・金を一括追加</button>
-              <button id="step2-toggle-add-btn" type="button" class="btn btn-ghost btn-sm">+ 日程を追加</button>
-              <button id="step2-toggle-fetch-btn" type="button" class="btn btn-ghost btn-sm">計算・取得設定</button>
-            </div>
-            <div class="toolbar-actions">
-              <button id="plan-apply-rec-btn" type="button" class="btn btn-ghost btn-sm">未入力に推奨票を入れる</button>
-            </div>
-          </div>
-          <div id="step2-legend-text" class="muted-text step2-legend-subline">他団体票 → 推奨票　｜　各公園の設定面数で計算</div>
-        </div>
-
         <!-- COLLAPSIBLE FETCH / EXTRA BUFFER SETTINGS -->
         <div id="step2-fetch-settings-panel" class="ledger-card inline-form-card hidden">
+          <div class="inline-form-header">
+            <div class="ledger-card-title">計算・取得設定</div>
+          </div>
           <div class="inline-form-grid-4">
             <label class="form-col">
               <span>上乗せ票（共通バッファ）</span>
@@ -394,10 +405,10 @@
         <div id="step2-events-container" class="step2-events-list"></div>
 
         <!-- STEP 2 FOOTER HANDOFF BAR -->
-        <div id="step2-footer-bar" class="step2-footer-bar">
+        <div id="step2-footer-bar" class="step-footer-flow step2-footer-bar">
           <button id="step2-unresolved-btn" type="button" class="link-inline step2-unresolved-text"></button>
           <div class="toolbar-actions">
-            <button id="step2-handoff-footer-btn" type="button" class="btn btn-ghost">③に渡す内容を確認</button>
+            <button id="step2-handoff-footer-btn" type="button" class="btn btn-ghost">③ 割り振りへ進む →</button>
           </div>
         </div>
       </section>
@@ -407,21 +418,29 @@
         <div class="canvas-header">
           <div>
             <h1 class="canvas-title">③ 割り振り</h1>
-            <p class="canvas-sub" id="step3-subtitle">-- 年 -- 月 利用分　／　夕方・夜温存を分離して割り振ります</p>
+            <p class="canvas-sub" id="step3-subtitle">-- 年 -- 月 利用分　／　夕方分を割り振ります（未使用枠は夜調整に使えます）</p>
           </div>
           <div class="toolbar-actions">
-            <button id="step3-preview-btn" type="button" class="btn btn-ghost">再計算プレビュー</button>
-            <button id="alloc-export-csv-btn" type="button" class="btn btn-ghost">CSV出力</button>
-            <button id="step3-commit-btn" type="button" class="btn btn-primary">④に渡す内容を確定</button>
+            <details class="more-actions-menu">
+              <summary class="btn btn-quiet btn-sm">その他 ▾</summary>
+              <div class="more-actions-popover">
+                <button id="alloc-export-csv-btn" type="button" class="btn btn-ghost btn-sm">CSV出力</button>
+              </div>
+            </details>
           </div>
         </div>
 
         <div class="step3-view-bar">
-          <div class="segmented" id="step3-view-tabs">
-            <button type="button" class="seg-btn active" data-step3-view="slots">日時・公園別</button>
-            <button type="button" class="seg-btn" data-step3-view="people">アカウント別</button>
+          <div class="toolbar-actions">
+            <div class="segmented" id="step3-view-tabs">
+              <button type="button" class="seg-btn active" data-step3-view="slots">日時・公園別</button>
+              <button type="button" class="seg-btn" data-step3-view="people">アカウント別</button>
+            </div>
+            <div class="toolbar-actions" id="step3-status-chips"></div>
           </div>
-          <div class="toolbar-actions" id="step3-status-chips"></div>
+          <div class="toolbar-actions">
+            <button id="step3-preview-btn" type="button" class="btn btn-ghost btn-sm">再計算プレビュー</button>
+          </div>
         </div>
 
         <div id="step3-stale-banner" class="ds-callout ds-callout-warn hidden"></div>
@@ -546,6 +565,13 @@
             <div id="step3-reserved-chips" class="chip-strip"></div>
           </div>
         </div>
+
+        <div id="step3-footer-bar" class="step-footer-flow">
+          <span id="step3-footer-status" class="muted-text">割り振り内容を確認して④へ確定します</span>
+          <div class="toolbar-actions">
+            <button id="step3-commit-btn" type="button" class="btn btn-primary">④ 夕方申込みへ確定 →</button>
+          </div>
+        </div>
       </section>
 
       <!-- STEP 4: EVENING SUBMISSION -->
@@ -555,26 +581,26 @@
             <h1 class="canvas-title">④ 夕方申込み実行</h1>
             <p class="canvas-sub" id="step4-subtitle">確定した割り振りに沿って夕方分を申し込みます。</p>
           </div>
-          <div class="toolbar-actions">
-            <button id="step4-run-tool-btn" type="button" class="btn btn-primary">夕方申込みを実行</button>
-            <button id="step4-goto-step5-btn" type="button" class="btn btn-ghost">⑤ 申込照合へ →</button>
-          </div>
         </div>
         <div id="step4-blockers" class="ds-callout ds-callout-warn hidden"></div>
         <div id="step4-manual-banner" class="ds-callout ds-callout-info hidden"></div>
         <div id="step4-summary-strip" class="kpi-strip"></div>
-        <div class="ledger-card has-popover">
-          <div class="ledger-card-header">
-            <div>
-              <div class="ledger-card-title">夕方申込み一覧</div>
+        <div class="step-action-bar">
+          <div class="toolbar-actions">
+            <button id="step4-run-tool-btn" type="button" class="btn btn-primary">夕方申込みを実行</button>
+            <span id="step4-action-hint" class="muted-text">自動送信完了後、下の「⑤ 申込照合へ進む」で確認します</span>
+          </div>
+          <details class="more-actions-menu">
+            <summary class="btn btn-quiet btn-sm">例外操作 ▾</summary>
+            <div class="more-actions-popover">
+              <button id="step4-start-btn" type="button" class="btn btn-ghost btn-sm" title="自動送信を使わず手動で申し込む場合のみ使用します">開始記録のみ作成</button>
+              <button id="step4-stop-btn" type="button" class="btn btn-danger btn-sm">途中停止を記録</button>
             </div>
-            <details class="more-actions-menu">
-              <summary class="btn btn-ghost btn-sm">手動記録・停止 ▾</summary>
-              <div class="more-actions-popover">
-                <button id="step4-start-btn" type="button" class="btn btn-ghost btn-sm" title="自動送信を使わず手動で申し込む場合のみ使用します">開始記録のみ作成</button>
-                <button id="step4-stop-btn" type="button" class="btn btn-danger btn-sm">途中停止を記録</button>
-              </div>
-            </details>
+          </details>
+        </div>
+        <div class="ledger-card">
+          <div class="ledger-card-header">
+            <div class="ledger-card-title">夕方申込み一覧</div>
           </div>
           <div class="table-wrap-clean">
             <table class="ledger-table">
@@ -592,6 +618,12 @@
             </table>
           </div>
         </div>
+        <div id="step4-footer-bar" class="step-footer-flow">
+          <span id="step4-footer-status" class="muted-text"></span>
+          <div class="toolbar-actions">
+            <button id="step4-goto-step5-btn" type="button" class="btn btn-ghost">⑤ 申込照合へ進む →</button>
+          </div>
+        </div>
       </section>
 
       <!-- STEP 5: APPLICATION RECONCILIATION -->
@@ -601,34 +633,19 @@
             <h1 class="canvas-title">⑤ 申込内容確認・照合</h1>
             <p class="canvas-sub">サイトの申込一覧と突き合わせて一致を確認します。</p>
           </div>
-          <div class="toolbar-actions">
-            <button id="step5-run-tool-btn" type="button" class="btn btn-primary">申込状況を取得して照合</button>
-            <button id="step5-goto-step6-btn" type="button" class="btn btn-ghost">⑥ 夜の調整へ →</button>
-          </div>
         </div>
         <div id="step5-summary-strip" class="kpi-strip"></div>
-
-        <div class="ledger-card">
-          <div class="ledger-card-header">
-            <div class="ledger-card-title">枠別 夕方確定票数</div>
-            <button id="step5-reconcile-btn" type="button" class="btn btn-ghost btn-sm">取得済みデータで再照合</button>
+        <div class="step-action-bar">
+          <div class="toolbar-actions">
+            <button id="step5-run-tool-btn" type="button" class="btn btn-primary">申込状況を取得して照合</button>
+            <span id="step5-action-hint" class="muted-text">サイトの申込み一覧を取得して、④の予定と一致しているか確認します</span>
           </div>
-          <div class="table-wrap-clean">
-            <table class="ledger-table">
-              <thead>
-                <tr>
-                  <th>日付</th>
-                  <th>時間帯</th>
-                  <th>公園</th>
-                  <th>計画</th>
-                  <th>サイト一致</th>
-                  <th>未反映</th>
-                  <th>見送り</th>
-                </tr>
-              </thead>
-              <tbody id="step5-slots-tbody"></tbody>
-            </table>
-          </div>
+          <details class="more-actions-menu">
+            <summary class="btn btn-quiet btn-sm">例外操作 ▾</summary>
+            <div class="more-actions-popover">
+              <button id="step5-reconcile-btn" type="button" class="btn btn-ghost btn-sm">取得済みデータで再照合</button>
+            </div>
+          </details>
         </div>
 
         <div id="step5-issues-card" class="ledger-card hidden">
@@ -669,9 +686,38 @@
           </div>
         </div>
 
+        <div class="ledger-card">
+          <div class="ledger-card-header">
+            <div class="ledger-card-title">枠別 夕方確定票数</div>
+          </div>
+          <div class="table-wrap-clean">
+            <table class="ledger-table">
+              <thead>
+                <tr>
+                  <th>日付</th>
+                  <th>時間帯</th>
+                  <th>公園</th>
+                  <th>計画</th>
+                  <th>サイト一致</th>
+                  <th>未反映</th>
+                  <th>見送り</th>
+                </tr>
+              </thead>
+              <tbody id="step5-slots-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
         <div id="step5-other-card" class="ledger-card hidden card-pad-sm">
           <div class="ledger-card-title">対象外（他種目・他月）の取得行（今月票数には算入しません）</div>
           <div id="step5-other-list" class="chip-strip" style="margin-top: 8px;"></div>
+        </div>
+
+        <div id="step5-footer-bar" class="step-footer-flow">
+          <span id="step5-footer-status" class="muted-text"></span>
+          <div class="toolbar-actions">
+            <button id="step5-goto-step6-btn" type="button" class="btn btn-ghost">⑥ 23時の再調整へ進む →</button>
+          </div>
         </div>
       </section>
 
@@ -682,17 +728,17 @@
             <h1 class="canvas-title">⑥ 23時の再調整</h1>
             <p class="canvas-sub">夜の申込数を見て、追加・移動・取消を決めます。</p>
           </div>
-          <div class="toolbar-actions">
-            <button id="step6-fetch-counts-btn" type="button" class="btn btn-ghost">夜の申込数を取得</button>
-            <button id="step6-keep-btn" type="button" class="btn btn-ghost">変更なしで⑦へ</button>
-            <button id="step6-approve-btn" type="button" class="btn btn-primary">変更を確定して⑦へ</button>
-          </div>
         </div>
         <div id="step6-warnings" class="ds-callout ds-callout-warn hidden"></div>
+        <div id="step6-summary-strip" class="kpi-strip"></div>
 
         <div class="ledger-card">
           <div class="ledger-card-header">
-            <div class="ledger-card-title">枠別の状況</div>
+            <div>
+              <div class="ledger-card-title">枠別の状況</div>
+              <div class="ledger-card-sub">まず夜の申込数を取得し、夕方確定分で足りているか比較します。</div>
+            </div>
+            <button id="step6-fetch-counts-btn" type="button" class="btn btn-ghost btn-sm">1. 夜の申込数を取得</button>
           </div>
           <div class="table-wrap-clean">
             <table class="ledger-table">
@@ -716,7 +762,7 @@
 
         <div class="ledger-card inline-form-card">
           <div class="inline-form-header">
-            <div class="ledger-card-title">追加・取消・移動を提案に追加</div>
+            <div class="ledger-card-title">2. 追加・取消・移動を提案に追加</div>
             <span class="muted-text">1人2枠上限・同日時2公園重複不可を即時チェックします</span>
           </div>
           <div class="inline-form-grid-5">
@@ -750,7 +796,7 @@
               <span>先の公園</span>
               <div class="row-left">
                 <select id="step6-prop-park" class="input select-full"></select>
-                <button id="step6-prop-add-btn" type="button" class="btn btn-primary btn-sm">提案を追加</button>
+                <button id="step6-prop-add-btn" type="button" class="btn btn-ghost btn-sm">提案を追加</button>
               </div>
             </label>
           </div>
@@ -770,6 +816,14 @@
             </table>
           </div>
         </div>
+
+        <div id="step6-footer-bar" class="step-footer-flow">
+          <span id="step6-footer-status" class="muted-text"></span>
+          <div class="toolbar-actions">
+            <button id="step6-keep-btn" type="button" class="btn btn-ghost">変更なしで⑦へ →</button>
+            <button id="step6-approve-btn" type="button" class="btn btn-primary">変更を確定して⑦へ →</button>
+          </div>
+        </div>
       </section>
 
       <!-- STEP 7: NIGHT EXECUTION & RESUME -->
@@ -779,15 +833,25 @@
             <h1 class="canvas-title">⑦ 夜の反映確認・再開</h1>
             <p class="canvas-sub">承認した夜の変更を実行し、サイト反映を確認します。</p>
           </div>
-          <div class="toolbar-actions">
-            <button id="step7-run-apply-btn" type="button" class="btn btn-primary">夜追加を実行</button>
-            <button id="step7-run-applied-list-btn" type="button" class="btn btn-ghost">申込状況を取得して照合</button>
-            <button id="step7-goto-step8-btn" type="button" class="btn btn-ghost">⑧ 当落確認へ →</button>
-          </div>
         </div>
         <div id="step7-blockers" class="ds-callout ds-callout-warn hidden"></div>
         <div id="step7-skip-banner" class="ds-callout ds-callout-ok hidden"></div>
         <div id="step7-summary-strip" class="kpi-strip"></div>
+
+        <div id="step7-action-bar" class="step-action-bar">
+          <div class="toolbar-actions">
+            <button id="step7-run-apply-btn" type="button" class="btn btn-primary">1. 夜追加を実行</button>
+            <button id="step7-run-applied-list-btn" type="button" class="btn btn-ghost">2. 申込状況を取得して照合</button>
+          </div>
+          <details class="more-actions-menu">
+            <summary class="btn btn-quiet btn-sm">例外操作 ▾</summary>
+            <div class="more-actions-popover">
+              <button id="step7-reconcile-btn" type="button" class="btn btn-ghost btn-sm">取得済みデータで再照合</button>
+              <button id="step7-start-btn" type="button" class="btn btn-ghost btn-sm">開始記録のみ作成</button>
+              <button id="step7-stop-btn" type="button" class="btn btn-danger btn-sm">途中停止を記録</button>
+            </div>
+          </details>
+        </div>
 
         <div id="step7-move-card" class="ledger-card hidden">
           <div class="ledger-card-header">
@@ -808,17 +872,9 @@
           </div>
         </div>
 
-        <div class="ledger-card has-popover">
+        <div class="ledger-card">
           <div class="ledger-card-header">
             <div class="ledger-card-title">夜の操作一覧</div>
-            <details class="more-actions-menu">
-              <summary class="btn btn-ghost btn-sm">再照合・手動記録 ▾</summary>
-              <div class="more-actions-popover">
-                <button id="step7-reconcile-btn" type="button" class="btn btn-ghost btn-sm">取得済みデータで再照合</button>
-                <button id="step7-start-btn" type="button" class="btn btn-ghost btn-sm">開始記録のみ作成</button>
-                <button id="step7-stop-btn" type="button" class="btn btn-danger btn-sm">途中停止を記録</button>
-              </div>
-            </details>
           </div>
           <div class="table-wrap-clean">
             <table class="ledger-table">
@@ -835,6 +891,13 @@
             </table>
           </div>
         </div>
+
+        <div id="step7-footer-bar" class="step-footer-flow">
+          <span id="step7-footer-status" class="muted-text"></span>
+          <div class="toolbar-actions">
+            <button id="step7-goto-step8-btn" type="button" class="btn btn-ghost">⑧ 当落結果の確認へ進む →</button>
+          </div>
+        </div>
       </section>
 
       <!-- STEP 8: LOTTERY OUTCOMES -->
@@ -844,17 +907,23 @@
             <h1 class="canvas-title">⑧ 当落結果の確認</h1>
             <p class="canvas-sub">サイトの当落結果を取り込んで確認します。</p>
           </div>
-          <div class="toolbar-actions">
-            <button id="step8-run-elect-btn" type="button" class="btn btn-primary">当落結果を取得して照合</button>
-            <button id="step8-next-btn" type="button" class="btn btn-ghost">⑨ 確保選択へ →</button>
-          </div>
         </div>
         <div id="step8-all-lost-banner" class="ds-callout ds-callout-info hidden"></div>
         <div id="step8-summary-strip" class="kpi-strip"></div>
+        <div class="step-action-bar">
+          <div class="toolbar-actions">
+            <button id="step8-run-elect-btn" type="button" class="btn btn-primary">当落結果を取得して照合</button>
+          </div>
+          <details class="more-actions-menu">
+            <summary class="btn btn-quiet btn-sm">例外操作 ▾</summary>
+            <div class="more-actions-popover">
+              <button id="step8-reconcile-btn" type="button" class="btn btn-ghost btn-sm">取得済みデータで再照合</button>
+            </div>
+          </details>
+        </div>
         <div class="ledger-card">
           <div class="ledger-card-header">
             <div class="ledger-card-title">当落照合一覧</div>
-            <button id="step8-reconcile-btn" type="button" class="btn btn-ghost btn-sm">取得済みデータで再照合</button>
           </div>
           <div class="table-wrap-clean">
             <table class="ledger-table">
@@ -871,6 +940,12 @@
             </table>
           </div>
         </div>
+        <div id="step8-footer-bar" class="step-footer-flow">
+          <span id="step8-footer-status" class="muted-text"></span>
+          <div class="toolbar-actions">
+            <button id="step8-next-btn" type="button" class="btn btn-ghost">⑨ 確保選択へ進む →</button>
+          </div>
+        </div>
       </section>
 
       <!-- STEP 9: WIN SELECTION -->
@@ -881,12 +956,22 @@
             <p class="canvas-sub">当選枠から確保する枠を選びます。</p>
           </div>
           <div class="toolbar-actions">
-            <button id="step9-skip-all-btn" type="button" class="btn btn-ghost">すべて見送る</button>
-            <button id="step9-goto-step10-btn" type="button" class="btn btn-primary">⑩ 当選確定へ進む</button>
+            <details class="more-actions-menu">
+              <summary class="btn btn-quiet btn-sm">その他 ▾</summary>
+              <div class="more-actions-popover">
+                <button id="step9-skip-all-btn" type="button" class="btn btn-danger btn-sm">すべて見送る</button>
+              </div>
+            </details>
           </div>
         </div>
         <div id="step9-summary-strip" class="kpi-strip"></div>
         <div id="step9-groups-container" class="step2-events-list"></div>
+        <div id="step9-footer-bar" class="step-footer-flow">
+          <span id="step9-footer-status" class="muted-text"></span>
+          <div class="toolbar-actions">
+            <button id="step9-goto-step10-btn" type="button" class="btn btn-primary">⑩ 当選確定へ進む →</button>
+          </div>
+        </div>
       </section>
 
       <!-- STEP 10: WIN CONFIRMATION (SAFE CAPTURE GUARD) -->
@@ -897,8 +982,12 @@
             <p class="canvas-sub">選んだ枠の利用目的・人数を入力して確定を記録します。</p>
           </div>
           <div class="toolbar-actions">
-            <button id="step10-run-capture-btn" type="button" class="btn btn-ghost">サイト画面を確認（安全モード）</button>
-            <button id="step10-goto-step11-btn" type="button" class="btn btn-primary">⑪ 予約照合へ →</button>
+            <details class="more-actions-menu">
+              <summary class="btn btn-quiet btn-sm">その他 ▾</summary>
+              <div class="more-actions-popover">
+                <button id="step10-run-capture-btn" type="button" class="btn btn-ghost btn-sm">サイト画面を確認（安全モード）</button>
+              </div>
+            </details>
           </div>
         </div>
         <div id="step10-summary-strip" class="kpi-strip"></div>
@@ -931,6 +1020,12 @@
             </table>
           </div>
         </div>
+        <div id="step10-footer-bar" class="step-footer-flow">
+          <span id="step10-footer-status" class="muted-text"></span>
+          <div class="toolbar-actions">
+            <button id="step10-goto-step11-btn" type="button" class="btn btn-primary">⑪ 予約照合・月次締めへ進む →</button>
+          </div>
+        </div>
       </section>
 
       <!-- STEP 11: RESERVATION CHECK & MONTH CLOSE -->
@@ -940,18 +1035,26 @@
             <h1 class="canvas-title">⑪ 予約照合・月次締め</h1>
             <p class="canvas-sub">予約一覧と照合し、今月の確保数を確定します。</p>
           </div>
-          <div class="toolbar-actions">
-            <button id="step11-run-reserve-btn" type="button" class="btn btn-primary">予約状況を取得して照合</button>
-          </div>
         </div>
         <div id="step11-closed-banner" class="ds-callout ds-callout-ok hidden"></div>
         <div id="step11-alerts-banner" class="ds-callout ds-callout-warn hidden"></div>
         <div id="step11-summary-strip" class="kpi-strip"></div>
 
+        <div class="step-action-bar">
+          <div class="toolbar-actions">
+            <button id="step11-run-reserve-btn" type="button" class="btn btn-primary">1. 予約状況を取得して照合</button>
+          </div>
+          <details class="more-actions-menu">
+            <summary class="btn btn-quiet btn-sm">例外操作 ▾</summary>
+            <div class="more-actions-popover">
+              <button id="step11-reconcile-btn" type="button" class="btn btn-ghost btn-sm">取得済みデータで再照合</button>
+            </div>
+          </details>
+        </div>
+
         <div class="ledger-card">
           <div class="ledger-card-header">
             <div class="ledger-card-title">枠別の最終確保数</div>
-            <button id="step11-reconcile-btn" type="button" class="btn btn-ghost btn-sm">取得済みデータで再照合</button>
           </div>
           <div class="table-wrap-clean">
             <table class="ledger-table">
@@ -976,7 +1079,7 @@
         <div class="ledger-card card-pad">
           <div class="ledger-card-header" style="padding:0 0 10px 0;border:0;">
             <div>
-              <div class="ledger-card-title">月次締め</div>
+              <div class="ledger-card-title">2. 月次締め</div>
               <div class="muted-text">未解消項目がある場合は事情メモを入力して締めます。</div>
             </div>
             <div class="toolbar-actions">
@@ -1036,6 +1139,7 @@
         </div>
         <div class="toolbar-actions">
           <button id="roster-sync-btn" type="button" class="btn btn-ghost">名簿を読み込む</button>
+          <button id="roster-verify-all-btn" type="button" class="btn btn-primary">全員の期限・ペナルティを確認</button>
         </div>
       </div>
 
@@ -1106,6 +1210,7 @@
           <div class="toolbar-actions">
             <span id="renewals-unreq-badge" class="ds-badge ds-badge-warn">未依頼 0人</span>
             <span id="renewals-req-badge" class="ds-badge ds-badge-ok">依頼済み 0人</span>
+            <button id="renewals-recheck-requested-btn" type="button" class="btn btn-ghost btn-sm hidden">依頼済みをまとめて確認</button>
           </div>
         </div>
 

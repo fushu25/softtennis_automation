@@ -1419,12 +1419,14 @@ class WebLauncherAPI:
     def run_limit_check_for_users(self, target_ym=None, user_ids=None, scope="monthly_step1"):
         ym = str(target_ym or self.target_ym or default_target_ym()).strip()
         t_ids = [str(u).strip() for u in (user_ids or []) if str(u).strip()]
+        resolved_scope = "" if t_ids else str(scope or "monthly_step1")
         if t_ids:
             self._db().clear_tool_results_for_users("limit", ym, t_ids)
         options = {
             "target_ym": ym,
             "target_user_ids": t_ids,
-            "limit_scope": "" if t_ids else str(scope or "monthly_step1"),
+            "limit_scope": resolved_scope,
+            "fresh_fetch": bool(t_ids or resolved_scope == "all_roster"),
         }
         prep = self.prepare_run("tools/アカウント期限確認.py", options=options)
         if not prep.get("ok"):

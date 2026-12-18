@@ -443,6 +443,36 @@ class CourtPlanningTests(unittest.TestCase):
             self.assertFalse(st_zero["handoff_validation"]["can_handoff"])
             self.assertTrue(any("割り振る票がありません" in b["message"] for b in st_zero["handoff_validation"]["blockers"]))
 
+    def test_example_7_night_remaining_votes_and_handoff_without_reserve_gate(self):
+        """例7: 事前温存決定なしで、持ち票 - 夕方計画 = 夜に残る票 を確認して③へ引き継げる。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            db = LocalDatabase(Path(tmp) / "ex7.db")
+            ym = "2027-02"
+            today = datetime.date(2027, 1, 10)
+            _seed_step1_accounts(
+                db,
+                ym,
+                [
+                    ("0001", "A1", "available", "2027/06/01", "", False),
+                    ("0002", "A2", "available", "2027/06/01", "", False),
+                    ("0003", "A3", "available", "2027/06/01", "", False),
+                    ("0004", "A4", "available", "2027/06/01", "", False),
+                ],
+                today,
+            )
+            add_plan_event(db, ym, play_date="2027-02-10", selected_park_code="sarue", desired_courts_17=2, desired_courts_19=1)
+            set_slot_planned_votes(db, ym, "2027-02-10", "sarue", 5, 3)
+            set_slot_planned_votes(db, ym, "2027-02-10", "sarue", 6, 2)
+
+            st2 = get_step2_state(db, ym, today=today)
+            self.assertEqual(st2["summary"]["total_available_votes"], 8)
+            self.assertEqual(st2["summary"]["planned_evening_votes"], 5)
+            self.assertEqual(st2["summary"]["night_remaining_votes"], 3)
+            self.assertTrue(st2["handoff_validation"]["can_handoff"])
+
+            handoff = commit_step2_handoff(db, ym, today=today)
+            self.assertTrue(handoff["ok"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -128,11 +128,12 @@ class LocalDBStorageClient:
         self.alloc_phase = getattr(config, "alloc_phase", "all") or "all"
         db_path = getattr(config, "db_path", None)
         self.db = db or LocalDatabase(db_path)
+        self._limit_synced_uids = set()
 
     def _progress_key(self):
         return f"{self.tool_key}:{self.target_ym}"
 
-    def _sync_account_limit_from_rows(self, rows, *, target_ym=None):
+    def _sync_account_limit_from_rows(self, rows, *, target_ym=None, from_progress=False):
         if self.tool_key != "limit":
             return
         ym = target_ym or self.target_ym
@@ -145,13 +146,18 @@ class LocalDBStorageClient:
             raw_penalty = str(row[1]).strip() if len(row) > 1 else ""
             raw_expiry = str(row[2]).strip() if len(row) > 2 else ""
 
-            existing_mc = self.db.get_monthly_check(ym, user_id)
-            if existing_mc and existing_mc.get("checked_at"):
-                # append_progress_rows で既に今回の確認結果を記録済みの場合は二重キューを防ぐ。
-                same_pen = str(existing_mc.get("penalty_status", "") or "").strip() == raw_penalty
-                same_exp = str(existing_mc.get("expiry_date", "") or "").strip() == raw_expiry
-                if same_pen and same_exp and existing_mc.get("login_state") == "ok":
+            if not from_progress:
+                if user_id in self._limit_synced_uids:
                     continue
+                existing_mc = self.db.get_monthly_check(ym, user_id)
+                if existing_mc and existing_mc.get("checked_at"):
+                    # append_progress_rows で既に今回の確認結果を記録済みの場合は二重キューを防ぐ。
+                    same_pen = str(existing_mc.get("penalty_status", "") or "").strip() == raw_penalty
+                    same_exp = str(existing_mc.get("expiry_date", "") or "").strip() == raw_expiry
+                    if same_pen and same_exp and existing_mc.get("login_state") == "ok":
+                        continue
+            else:
+                self._limit_synced_uids.add(user_id)
 
             if raw_penalty == "ERROR":
                 record_site_verification(
@@ -555,7 +561,7 @@ class LocalDBStorageClient:
         if self.tool_key == "limit" and rows:
             # 行番号付き [row_index, user_id, penalty, expiry] から本体を取り出して即時保存する。
             stripped = [list(r[1:]) if len(r) > 1 else list(r) for r in rows]
-            self._sync_account_limit_from_rows(stripped)
+            self._sync_account_limit_from_rows(stripped, from_progress=True)
         elif self.tool_key == "apply" and rows:
             self._sync_apply_outcomes(rows, with_row_index=True)
 

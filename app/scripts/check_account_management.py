@@ -441,6 +441,76 @@ class AccountManagementTests(unittest.TestCase):
             self.assertEqual(s1_other_month["counts"]["checked"], 0)
             self.assertTrue(s1_other_month["is_provisional"])
 
+    def test_example_7_all_roster_year_round_closed_month_and_direct_ready_for_step2(self):
+        """例7: 温存決定ゲートなしで即 ready_for_step2、all_roster は既確認者も全件確認・月締め保護。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "ex7.db"
+            db = LocalDatabase(db_path)
+            ref = datetime.date(2026, 12, 12)
+            for idx in range(1, 4):
+                db.upsert_account(f"3000000{idx}", owner_name=f"通年{idx}号", referrer="紹介1", in_roster=1)
+                record_site_verification(
+                    db,
+                    f"3000000{idx}",
+                    target_ym="2027-01",
+                    login_state="ok",
+                    expiry_state="ok",
+                    expiry_value="2027/05/01" if idx != 2 else "2026/12/20",
+                    penalty_state="ok",
+                    penalty_value="",
+                    today=ref,
+                )
+
+            # step1_reserve_decided=0 のままでも全員確認済みなら即 ready_for_step2
+            s1 = get_monthly_step1_state(db, "2027-01", today=ref)
+            self.assertEqual(s1["stage"], "ready_for_step2")
+            self.assertEqual(s1["counts"]["total_votes"], 6)
+
+            # all_roster は fresh_fetch=True となり既確認済みでも全員を返す
+            ctx = resolve_run_context(
+                {"storage_mode": "sqlite", "db_path": str(db_path), "sheets_input_id": "", "sheets_output_id": ""},
+                "tools/アカウント期限確認.py",
+                3,
+                target_ym="2027-01",
+                limit_scope="all_roster",
+            )
+            self.assertTrue(ctx["ok"])
+            self.assertTrue(ctx["fresh_fetch"])
+
+            old_scope = os.environ.get("LOTTERY_LIMIT_SCOPE")
+            os.environ["LOTTERY_LIMIT_SCOPE"] = "all_roster"
+            try:
+                cfg = SimpleNamespace(db_path=db_path, target_ym="2027-01")
+                client = LocalDBStorageClient(cfg, tool_key="limit", db=db)
+                self.assertEqual(len(client.read_input_rows()), 3)
+            finally:
+                if old_scope is None:
+                    os.environ.pop("LOTTERY_LIMIT_SCOPE", None)
+                else:
+                    os.environ["LOTTERY_LIMIT_SCOPE"] = old_scope
+
+            # 月締め済みの 2027-01 でも通年の更新確認（延長・依頼自動完了・台帳更新）は動き、monthly_checks は維持される
+            mark_renewal_requested(db, "30000002", "2026/12/20")
+            db.update_plan("2027-01", month_closed_at="2026-12-28T10:00:00+09:00")
+            before_mc = db.get_monthly_check("2027-01", "30000002")
+            record_site_verification(
+                db,
+                "30000002",
+                target_ym="2027-01",
+                login_state="ok",
+                expiry_state="ok",
+                expiry_value="2027/06/01",
+                penalty_state="ok",
+                penalty_value="",
+                today=datetime.date(2026, 12, 29),
+            )
+            after_mc = db.get_monthly_check("2027-01", "30000002")
+            acc_after = db.get_account("30000002")
+            self.assertEqual(acc_after["expiry_date"], "2027/06/01")
+            self.assertEqual(after_mc["expiry_date"], before_mc["expiry_date"])
+            reqs = db.list_renewal_requests(user_id="30000002")
+            self.assertEqual(reqs[0]["status"], "completed")
+
 
 if __name__ == "__main__":
     import os

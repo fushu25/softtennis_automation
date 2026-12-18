@@ -623,11 +623,23 @@ class DemoWebLauncherAPI(WebLauncherAPI):
         db = self._db()
         st = self._load_site_state()
         site_accounts = st.get("site_accounts") or {}
-        t_ids = list(context.get("target_user_ids") or [])
-        accounts = [a for a in db.list_accounts() if int(a.get("active", 1) or 0)]
+        t_ids = [str(u).strip() for u in (context.get("target_user_ids") or []) if str(u).strip()]
+        l_scope = str(context.get("limit_scope") or "").strip().lower()
+        roster_accounts = [a for a in db.list_accounts(in_roster_only=True) if int(a.get("active", 1) or 0)]
         if t_ids:
-            t_set = {str(u).strip() for u in t_ids}
-            accounts = [a for a in accounts if str(a["user_id"]).strip() in t_set]
+            t_set = set(t_ids)
+            accounts = [a for a in db.list_accounts() if str(a["user_id"]).strip() in t_set]
+        elif l_scope == "monthly_step1":
+            db.ensure_monthly_checks(ym)
+            pending_uids = {
+                str(c["user_id"]).strip()
+                for c in db.list_monthly_checks(ym)
+                if c.get("check_state") in {"unverified", "needs_review"}
+                and not int(c.get("manual_excluded", 0) or 0)
+            }
+            accounts = [a for a in roster_accounts if str(a["user_id"]).strip() in pending_uids]
+        else:
+            accounts = roster_accounts
         total = max(1, len(accounts))
         today = self._demo_today()
         checked_iso = now_jst_iso()
